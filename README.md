@@ -2,9 +2,9 @@
 
 Interactive architecture diagrams for Hugging Face LLMs, in the style of Sebastian Raschka's model comparisons. Paste a model link and the page draws the transformer block, the MoE or FFN module, and the layer pattern from the repo's `config.json` and safetensors headers. No weights are downloaded.
 
-Live: https://nthuat.github.io/llm.arch/
+Live: https://thuat.dev/llm.arch/
 
-Example: https://nthuat.github.io/llm.arch/?model=poolside/Laguna-S-2.1&layer=3&part=attn
+Example: https://thuat.dev/llm.arch/?model=poolside/Laguna-S-2.1&layer=3&part=attn
 
 ## What it shows
 
