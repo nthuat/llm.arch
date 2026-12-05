@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LLM Architecture Explorer</title>
+<title>LLM Architecture Explorer · See inside any Hugging Face model</title>
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Space+Grotesk:wght@400;600;700&display=swap" media="print" onload="this.media='all'">
 <meta name="theme-color" content="#07080d">
-<meta name="description" content="Paste a Hugging Face model and explore its architecture diagram, config and tensors.">
+<meta name="description" content="See inside any Hugging Face model: paste a link and explore its architecture diagram, config and tensors. No weights are downloaded.">
 <style>
 :root {
   color-scheme: dark;
@@ -43,6 +43,7 @@ h1 { font-size: 34px; line-height: 1; letter-spacing: -0.03em; margin: 0; font-w
 h1 b { background: var(--brand); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .tag { margin: 0; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; font: 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .lede { color: var(--muted); margin: 0; font-size: 13.5px; flex: 1 1 420px; max-width: 86ch; }
+.lede strong { display: block; margin-bottom: 2px; font-size: 15px; font-weight: 600; color: var(--fg); }
 .lede code { font: 0.9em var(--mono); color: var(--fg); background: var(--card); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; }
 form { display: flex; gap: 10px; flex-wrap: wrap; }
 input[type=text], input[type=number] {
@@ -198,7 +199,7 @@ table.tensors td.num { text-align: right; white-space: nowrap; color: var(--bran
     </svg>
     <h1>llm<b>.arch</b></h1>
     <p class="tag">LLM Architecture Explorer</p>
-    <p class="lede">Paste a Hugging Face model link or <code>org/name</code>. Everything is read in your browser from <code>config.json</code> and the safetensors headers, no weights are downloaded.</p>
+    <p class="lede"><strong>See inside any Hugging Face model.</strong> Paste a model link or <code>org/name</code>. Everything is read in your browser from <code>config.json</code> and the safetensors headers, no weights are downloaded.</p>
   </header>
   <form id="form" autocomplete="off">
     <input type="text" id="model-input" name="model" placeholder="https://huggingface.co/poolside/Laguna-S-2.1" aria-label="Hugging Face model link or org/name" spellcheck="false" required>
