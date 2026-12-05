@@ -2,7 +2,8 @@
 // and a stage that zooms into the block the token is in and shows the operation of this step.
 // Page only. The downloads use renderSvg in diagram.js, which knows nothing about steps.
 import { fmtBytes, fmtInt } from "./arch.js";
-import { COLUMN, columnParts, esc, f1 } from "./diagram.js";
+import { columnParts, esc, f1 } from "./diagram.js";
+import { columnGeometry } from "./layout.js";
 import { WAYPOINTS, sceneFor, trailFor } from "./scene.js";
 
 // The stage is drawn in its own 400 x 530 space with text sized for a phone, then scaled up beside the column on a wide screen.
@@ -482,8 +483,7 @@ function stage(scene, ctx) {
 const isNode = (id) => id === "add1" || id === "add2";
 
 /** The token's trail on the model column: lit hops and blocks behind it, a ring and the token where it is now. */
-function trailOverlay(trail) {
-  const { cx, blocks, hops, skips } = COLUMN;
+function trailOverlay(trail, { cx, blocks, hops, skips }) {
   const ink = (state) => (state === "active" ? T.hot : HUE);
   const parts = [];
   for (const [id, state] of Object.entries(trail.skips)) {
@@ -518,9 +518,9 @@ function trailOverlay(trail) {
   return `<g class="trail" pointer-events="none">${parts.join("")}</g>`;
 }
 
-function leader(trail) {
+function leader(trail, { blocks }) {
   if (!trail.at) return "";
-  const [bx, by, w] = COLUMN.blocks[trail.at];
+  const [bx, by, w] = blocks[trail.at];
   const y = Math.max(WIDE.y + 60, Math.min(WIDE.y + SH * WIDE.scale - 60, by));
   return `<path class="leader" d="M${bx + Math.max(w / 2, 14) + 7},${by} L${WIDE.x},${f1(y)}" fill="none" stroke="${T.hot}" stroke-opacity="0.7" stroke-width="1.4" stroke-dasharray="2,4"/>`;
 }
@@ -542,10 +542,11 @@ export function renderStepSvg(arch, { layer = 0, title, steps, idx, pos, compact
   const scene = sceneFor(steps, idx);
   const trail = trailFor(steps[idx]);
   const ctx = { arch, steps, idx, pos, layerIndex: arch.layers[layer] ? layer : 0 };
-  const column = `<g class="column" opacity="0.85">${base.column}</g>${trailOverlay(trail)}`;
+  const geo = columnGeometry(arch, layer);
+  const column = `<g class="column" opacity="0.85">${base.column}</g>${trailOverlay(trail, geo)}`;
   const [w, h, body] = compact
-    ? [COMPACT.width, COLUMN.height - 25 + COMPACT.columnDy + 15, `<g transform="translate(${COMPACT.pad},${COMPACT.pad})">${stage(scene, ctx)}</g><g transform="translate(${COMPACT.columnDx},${COMPACT.columnDy})">${column}</g>`]
-    : [COLUMN.width, COLUMN.height, `${base.heading}${column}${leader(trail)}<g transform="translate(${WIDE.x},${WIDE.y}) scale(${WIDE.scale})">${stage(scene, ctx)}</g>`];
+    ? [COMPACT.width, geo.height - 25 + COMPACT.columnDy + 15, `<g transform="translate(${COMPACT.pad},${COMPACT.pad})">${stage(scene, ctx)}</g><g transform="translate(${COMPACT.columnDx},${COMPACT.columnDy})">${column}</g>`]
+    : [geo.width, geo.height, `${base.heading}${column}${leader(trail, geo)}<g transform="translate(${WIDE.x},${WIDE.y}) scale(${WIDE.scale})">${stage(scene, ctx)}</g>`];
   return `<svg xmlns="http://www.w3.org/2000/svg" class="step-view" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" data-scene="${scene.kind}" data-step="${esc(steps[idx].id)}">`
     + `<defs>${base.defs}${stepDefs()}</defs><rect width="${w}" height="${h}" fill="${T.paper}"/>${body}</svg>`;
 }

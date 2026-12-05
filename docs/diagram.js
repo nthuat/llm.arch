@@ -1,5 +1,6 @@
 // Pure: Arch -> SVG string (a Raschka-style architecture sketch). Port of arch_svg.py.
-import { PARTS, fmtInt, fmtParams, normKind, short, totalParams } from "./arch.js";
+import { PARTS, fmtInt, fmtParams, short, totalParams } from "./arch.js";
+import { ATTN_TYPE, MAX_ROWS, layoutOf, place } from "./layout.js";
 
 const PALETTE = [
   ["#1b5e20", "#a5d6a7"], ["#0d47a1", "#90caf9"], ["#4a148c", "#ce93d8"],
@@ -23,23 +24,6 @@ const THEMES = {
 };
 // The theme of the render in progress. Set once at the top of each exported render, read by the primitives.
 let T = THEMES.light;
-const W = 1180;
-const H = 920;
-const CX = 270;
-const RES_X = CX + 90;
-const PANEL_X = 650;
-const MAX_ROWS = 8;
-// Vertical centre of each block, top to bottom.
-const Y = {
-  out: 95, linear: 150, final: 200, block_top: 240, add2: 275, ffn: 345,
-  norm2: 410, add1: 470, attn: 545, norm1: 630, res1: 670, block_bot: 700,
-  embed: 740, outer_bot: 780, tok: 830, sample: 885,
-};
-const ATTN_LONG = {
-  GQA: "Grouped-query\nattention", MHA: "Multi-head\nattention",
-  MQA: "Multi-query\nattention", MLA: "Multi-head latent\nattention",
-};
-const ATTN_TYPE = { sliding_attention: "Sliding window", linear_attention: "Linear attention", chunked_attention: "Chunked attention" };
 
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 export const f1 = (n) => +n.toFixed(1);
@@ -60,8 +44,6 @@ function hueOf(arch) {
 }
 
 const typeLabel = (type, attn) => (type === "full_attention" ? attn : ATTN_TYPE[type] ?? type);
-const attnLabel = (type, attn) =>
-  type === "full_attention" ? ATTN_LONG[attn] : `${ATTN_TYPE[type]?.replace(/ attention$/, "") ?? type.replace(/_attention$/, "").replace(/_/g, " ")}\nattention`;
 
 // ---------- primitives ----------
 
@@ -123,99 +105,44 @@ const block = (id, selected, cx, cy, w, h, label, opts) =>
 
 // ---------- diagram parts ----------
 
-/** Where the step overlay finds the column: block rectangles [cx, cy, w, h] by waypoint, the hop into each, and the two skips. */
-export const COLUMN = {
-  cx: CX, resX: RES_X, width: W, height: H,
-  blocks: {
-    tok: [CX, Y.tok, 110, 22], embed: [CX, Y.embed, 150, 22], norm1: [CX, Y.norm1, 110, 22], attn: [CX, Y.attn, 160, 58],
-    add1: [CX, Y.add1, 16, 16], norm2: [CX, Y.norm2, 110, 22], ffn: [CX, Y.ffn, 120, 26], add2: [CX, Y.add2, 16, 16],
-    final_norm: [CX, Y.final, 130, 22], head: [CX, Y.linear, 130, 22], out: [CX, Y.out - 8, 0, 0],
-  },
-  hops: {
-    tok: [Y.sample - 12, Y.tok + 11], embed: [Y.tok - 11, Y.embed + 11], norm1: [Y.embed - 11, Y.norm1 + 11],
-    attn: [Y.norm1 - 11, Y.attn + 29], add1: [Y.attn - 29, Y.add1 + 8], norm2: [Y.add1 - 8, Y.norm2 + 11],
-    ffn: [Y.norm2 - 11, Y.ffn + 13], add2: [Y.ffn - 13, Y.add2 + 8], final_norm: [Y.add2 - 8, Y.final + 11],
-    head: [Y.final - 11, Y.linear + 11], out: [Y.linear - 11, Y.out],
-  },
-  skips: { add1: `M${CX},${Y.res1} H${RES_X} V${Y.add1} H${CX + 9}`, add2: `M${CX},${Y.add1 - 30} H${RES_X} V${Y.add2} H${CX + 9}` },
-};
+const LOOKS = { plain: () => ({}), soft: () => ({ fill: T.soft }), attn: () => T.attn };
 
-function modelColumn(arch, layer, dark, sel) {
-  const c = CX;
-  const y = Y;
-  const hops = Object.values(COLUMN.hops);
-  const blockH = y.block_bot - y.block_top;
-  const norm = normKind(arch);
+function drawRow(r, sel) {
+  if (r.kind === "add") return node(r.x, r.y);
+  if (r.kind === "text") return r.label ? txt(r.x, r.y, r.label, 12, "middle", T.ink, "normal", T.mono) : "";
+  const opts = LOOKS[r.look]();
+  return r.part ? block(r.part, sel, r.x, r.y, r.w, r.h, r.label, opts) : box(r.x, r.y, r.w, r.h, r.label, opts);
+}
+
+function modelColumn(p, dark, sel) {
+  const { shell, block: n } = p;
   return [
-    `<rect x="${c - 140}" y="110" width="280" height="${y.outer_bot - 110}" rx="16" fill="${T.shell}" stroke="${T.shellStroke}"/>`,
-    `<rect x="${c - 100}" y="${y.block_top}" width="200" height="${blockH}" rx="14" fill="url(#block)" stroke="${dark}"/>`,
-    block("head", sel, c, y.linear, 130, 22, "Linear output layer"),
-    block("final_norm", sel, c, y.final, 130, 22, `Final ${norm}`),
-    node(c, y.add2),
-    block("ffn", sel, c, y.ffn, 120, 26, layer.mlpType === "moe" ? "MoE" : "Feed forward", { fill: T.soft }),
-    block("norm2", sel, c, y.norm2, 110, 22, `${norm} 2`),
-    node(c, y.add1),
-    block("attn", sel, c, y.attn, 160, 58, attnLabel(layer.attnType, arch.attn), T.attn),
-    block("norm1", sel, c, y.norm1, 110, 22, `${norm} 1`),
-    block("embed", sel, c, y.embed, 150, 22, "Token embedding layer"),
-    box(c, y.tok, 110, 22, "Tokenized text"),
-    txt(c, y.sample, "Sample input text", 12, "middle", T.ink, "normal", T.mono),
-    box(c - 185, y.attn, 76, 22, arch.pos),
-    path(`M${c - 147},${y.attn} H${c - 81}`),
-    txt(c - 120, y.block_top + blockH / 2, `${arch.dims.layers}×`, 15, "middle", dark, "bold"),
-    path(COLUMN.skips.add1),
-    path(COLUMN.skips.add2),
-    ...hops.map(([from, to]) => up(c, from, to)),
+    `<rect x="${shell.x}" y="${shell.y}" width="${shell.w}" height="${shell.h}" rx="16" fill="${T.shell}" stroke="${T.shellStroke}"/>`,
+    `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="14" fill="url(#block)" stroke="${dark}"/>`,
+    ...[...p.rows].reverse().map((r) => drawRow(r, sel)),
+    ...p.sides.map((s) => box(s.x, s.y, s.w, s.h, s.label) + path(`M${s.arrow[0]},${s.y} H${s.arrow[1]}`)),
+    txt(n.labelX, n.labelY, n.label, 15, "middle", dark, "bold"),
+    ...p.skips.map((k) => path(k.d)),
+    ...Object.values(p.hops).map(([from, to]) => up(p.cx, from, to)),
   ].join("");
 }
 
 /** MTP and vision tower are not on the main path; draw them at the left only when the checkpoint has them. */
-function sideModules(arch, sel) {
-  const has = (id) => arch.globals[id].length > 0;
-  return [
-    has("mtp") ? block("mtp", sel, 70, Y.linear, 96, 34, "MTP head\n(speculative)", { stroke: T.dash, dash: "4,3" }) + dotted(118, Y.linear, CX - 65, Y.linear) : "",
-    has("vision") ? block("vision", sel, 70, Y.final + 30, 96, 34, "Vision tower\n(images)", { stroke: T.dash, dash: "4,3" }) : "",
-  ].join("");
+function sideModules(p, sel) {
+  return p.modules.map((m) => block(m.part, sel, m.x, m.y, m.w, m.h, m.label, { stroke: T.dash, dash: "4,3" })
+    + (m.link ? dotted(m.x + m.w / 2, m.y, m.linkTo, m.y) : "")).join("");
 }
 
-function callouts(arch, layer, dark) {
-  const { dims } = arch;
-  const c = CX;
-  const x = CX + 160;
-  const heads = arch.attn === "MLA"
-    ? [`[${dims.heads}] heads, KV latent [${dims.kvLatent}]`, `q/k head dim [${dims.headDim}], v [${dims.vHeadDim}]`]
-    : [`[${dims.heads}] Q heads, [${dims.kvHeads}] KV heads`, `head dim [${dims.headDim}]`];
-  const kinds = new Set(arch.layers.map((l) => l.attnType));
-  if (arch.slidingWindow && (kinds.has("sliding_attention") || kinds.size === 1)) heads.push(`sliding window [${arch.slidingWindow}]`);
-  const parts = [
-    dotted(c + 65, Y.linear, x - 5, Y.linear - 20),
-    rich(x, Y.linear - 16, `Vocabulary size of [${short(dims.vocab)}]`, dark),
-    dotted(c + 80, Y.attn, x - 5, Y.attn),
-    richLines(x, Y.attn - 4, heads, dark),
-    dotted(c + 75, Y.embed, x - 5, Y.embed + 20),
-    richLines(x, Y.embed + 24, ["Embedding dimension", `of [${fmtInt(dims.hidden)}]`], dark),
-  ];
-  if (dims.context) {
-    parts.push(richLines(20, 640, ["Supported", "context length", `of [${short(dims.context)}] tokens`], dark), dotted(60, 627, c - 185, Y.attn + 11));
-  }
-  const notes = [];
-  if (arch.loops > 1) notes.push([`[${dims.layers}]× distinct layers;`, `[${dims.layers * arch.loops}]× total layers`]);
-  const dense = arch.layers.filter((l) => l.mlpType === "dense").length;
-  if (arch.moe && dense) {
-    const leading = arch.layers.slice(0, dense).every((l) => l.mlpType === "dense");
-    notes.push([`${leading ? "First " : ""}[${dense}] layer(s)`, "use dense FFN" + (dims.ffnDim ? "," : ""), ...(dims.ffnDim ? [`hidden [${fmtInt(dims.ffnDim)}]`] : [])]);
-  }
-  let top = 715;
-  for (const rows of notes) {
-    parts.push(richLines(20, top, rows, dark, 11));
-    top += rows.length * 15 + 12;
-  }
-  return parts.join("");
+function callouts(p, dark) {
+  return p.callouts.map((c) => {
+    const text = richLines(c.x, c.y, c.lines, dark, c.size);
+    if (c.note) return text;
+    const lead = dotted(...c.leader);
+    return c.side === "right" ? lead + text : text + lead;
+  }).join("");
 }
 
-function swigluPanel(arch, dark) {
-  const x = PANEL_X;
-  const t = 110;
+function swigluPanel({ x, y: t }, { arch, dark, anchor }) {
   const { act, ffnDim } = arch.dims;
   const actName = act === "silu" ? "SiLU" : act;
   const module = act === "silu" ? "SwiGLU" : `gated ${act}`;
@@ -234,7 +161,7 @@ function swigluPanel(arch, dark) {
     path(`M${x + 210},${t + 119} V${t + 85} H${x + 158}`),
     up(x + 150, t + 77, t + 51), up(x + 150, t + 29, t + 8),
     ffnDim ? rich(x, t + 260, `Intermediate projection size of [${fmtInt(ffnDim)}]`, dark) : "",
-    dotted(CX + 60, Y.ffn, x, t + 115),
+    dotted(anchor.x + anchor.w / 2, anchor.y, x, t + 115),
   ].join("");
 }
 
@@ -247,9 +174,7 @@ function resourceText(arch, dark, x, y) {
   return txt(x, y, "Resource savings:", 12, "start", dark, "bold") + richLines(x, y + 18, rows, dark, 11);
 }
 
-function moePanel(arch, dark) {
-  const x = PANEL_X;
-  const t = 110;
+function moePanel({ x, y: t }, { arch, dark, anchor }) {
   const mid = x + 150;
   return [
     `<rect x="${x}" y="${t}" width="300" height="260" rx="12" fill="${T.moePanel}" stroke="${dark}" stroke-width="1.5" stroke-dasharray="3,3"/>`,
@@ -266,14 +191,13 @@ function moePanel(arch, dark) {
     path(`M${mid},${t + 203} L${x + 70},${t + 152}`),
     path(`M${mid},${t + 203} L${x + 230},${t + 152}`),
     up(mid, t + 255, t + 227),
-    dotted(CX + 60, Y.ffn, x, t + 140),
+    dotted(anchor.x + anchor.w / 2, anchor.y, x, t + 140),
     resourceText(arch, dark, x + 315, t + 20),
   ].join("");
 }
 
-function patternPanel(arch, layer, dark) {
+function patternPanel({ x, y: head }, { arch, layer, dark }) {
   const { pattern, layers, attn } = arch;
-  if (!pattern) return "";
   const p = pattern.cycle.length;
   const kinds = [...new Set(layers.map((l) => l.attnType))];
   const steady = layers.length - p;
@@ -286,15 +210,17 @@ function patternPanel(arch, layer, dark) {
   rows.push(`Repeat ×${pattern.repeat}`);
   const hot = Math.min(layer.index % p, MAX_ROWS);
   const total = kinds.map((k) => `${layers.filter((l) => l.attnType === k).length}× ${typeLabel(k, attn)}`).join("   ");
-  const top = 468;
+  const top = head + 28;
   return [
-    `<rect x="${PANEL_X - 8}" y="${top + hot * 15 - 12}" width="300" height="17" rx="4" fill="${T.accent}" fill-opacity="0.14" stroke="${T.accent}"/>`,
-    txt(PANEL_X, 440, `${pattern.ratio} ratio`, 13, "start", T.ink, "bold", T.mono),
-    path(`M${PANEL_X},448 H${PANEL_X + 280}`, { arrow: false, color: T.rule }),
-    linesTxt(PANEL_X, top, rows, 12, 1.25, "start", T.ink, "normal", T.mono),
-    txt(PANEL_X, top + (rows.length + 1) * 15, total, 12, "start", dark, "bold"),
+    `<rect x="${x - 8}" y="${top + hot * 15 - 12}" width="300" height="17" rx="4" fill="${T.accent}" fill-opacity="0.14" stroke="${T.accent}"/>`,
+    txt(x, head, `${pattern.ratio} ratio`, 13, "start", T.ink, "bold", T.mono),
+    path(`M${x},${head + 8} H${x + 280}`, { arrow: false, color: T.rule }),
+    linesTxt(x, top, rows, 12, 1.25, "start", T.ink, "normal", T.mono),
+    txt(x, top + (rows.length + 1) * 15, total, 12, "start", dark, "bold"),
   ].join("");
 }
+
+const PAINTERS = { swiglu: swigluPanel, moe: moePanel, pattern: patternPanel };
 
 function defs(hue) {
   const stops = T.night
@@ -318,24 +244,24 @@ export function renderSvg(arch, { layer = 0, part = null, title, theme = "light"
   T = THEMES[theme];
   const hue = hueOf(arch);
   const current = arch.layers[layer] ?? arch.layers[0];
-  const sidePanel = current.mlpType === "moe" && arch.moe ? moePanel(arch, hue.em) : swigluPanel(arch, hue.em);
+  const p = place(layoutOf(arch, layer, PAINTERS));
+  const insets = p.insets.map((s) => s.draw({ x: s.x, y: s.y, w: s.w, h: s.h }, { arch, layer: current, dark: hue.em, anchor: s.anchorRow }));
   const body = [
     heading(arch, title, hue),
-    modelColumn(arch, current, hue.em, part),
-    sideModules(arch, part),
-    callouts(arch, current, hue.em),
-    sidePanel,
-    patternPanel(arch, current, hue.em),
+    modelColumn(p, hue.em, part),
+    sideModules(p, part),
+    callouts(p, hue.em),
+    ...insets,
   ].join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${p.width}" height="${p.height}" viewBox="0 0 ${p.width} ${p.height}">`
     + `<defs>${defs(hue)}</defs>`
-    + `<rect width="${W}" height="${H}" fill="${T.paper}"/>${body}</svg>`;
+    + `<rect width="${p.width}" height="${p.height}" fill="${T.paper}"/>${body}</svg>`;
 }
 
 /** The pieces the step-through view composes around its stage: the night theme, the model hue, and the column without callouts. */
 export function columnParts(arch, { layer = 0, title } = {}) {
   T = THEMES.night;
   const hue = hueOf(arch);
-  const current = arch.layers[layer] ?? arch.layers[0];
-  return { theme: T, hue, defs: defs(hue), heading: heading(arch, title, hue), column: modelColumn(arch, current, hue.em, null) + sideModules(arch, null) };
+  const p = place(layoutOf(arch, layer));
+  return { theme: T, hue, defs: defs(hue), heading: heading(arch, title, hue), column: modelColumn(p, hue.em, null) + sideModules(p, null) };
 }
