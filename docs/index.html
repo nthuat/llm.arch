@@ -154,6 +154,53 @@ button.design[aria-pressed="true"] { border-color: var(--hot); background: var(-
 .design-count { font: 11.5px var(--mono); color: var(--muted); }
 .design-traits { color: var(--hot); }
 .design-label, .design-note { color: var(--muted); }
+.gallery { margin-top: 26px; }
+.gallery[hidden] { display: none; }
+.gallery-label { margin: 0; font: 600 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg); }
+.gallery-note { margin: 3px 0 12px; color: var(--muted); font-size: 13px; }
+.gallery-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.gcard {
+  display: grid; grid-template-columns: 84px minmax(0, 1fr); grid-template-rows: 1fr auto; gap: 10px 14px; min-width: 0; padding: 12px; border-radius: 14px;
+  border: 1px solid var(--border); background: var(--card); color: var(--fg); text-decoration: none;
+  transition: border-color 0.15s, background 0.15s, transform 0.1s;
+}
+a.gcard:hover { border-color: var(--border-strong); background: var(--hover-soft); }
+a.gcard:active { transform: translateY(1px); }
+.gthumb { display: flex; align-items: center; justify-content: center; height: 136px; padding: 5px; border-radius: 9px; background: var(--card-deep); border: 1px solid var(--border); }
+.gthumb .thumb { width: 100%; height: 100%; display: flex; justify-content: center; }
+.gthumb .thumb svg { width: auto; max-width: 100%; height: 100%; }
+.gbody { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12.5px; line-height: 1.35; }
+.gtop { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: -2px; }
+.gorg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--mono); color: var(--muted); }
+.gname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14.5px; font-weight: 700; }
+.grank { flex: none; font: 600 11px var(--mono); color: var(--hot); }
+.gfacts { font: 11.5px/1.35 var(--mono); color: var(--muted); min-height: 1.35em; }
+.gfacts:empty { display: none; }
+.gdesign, .gtraits { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; -webkit-line-clamp: 2; }
+.gdesign { color: var(--fg); }
+.gpart { white-space: nowrap; }
+.gswatch { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 2px; background: var(--k); vertical-align: 0.05em; }
+.gtraits { color: var(--hot); }
+.gtraits[data-plain="true"] { color: var(--muted); }
+.glayers { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.gbars { flex: 1; display: flex; gap: 1px; height: 12px; min-width: 0; }
+.gbars i { flex: 1 1 0; min-width: 1px; border-radius: 1px; background: var(--k); }
+.gbars i[data-dense] { opacity: 0.4; }
+.gcount { flex: none; font: 11px var(--mono); color: var(--muted); }
+.gcard.skeleton { pointer-events: none; }
+.skeleton .gthumb { background: var(--track); border-color: transparent; }
+.skeleton .gorg, .skeleton .gname, .skeleton .gfacts, .skeleton .gdesign, .skeleton .gtraits, .skeleton .gcount { color: transparent; --bar: var(--track); }
+.skeleton .gbars { background: var(--track); border-radius: 3px; }
+.skeleton .gcount { width: 58px; }
+.skeleton .gorg { flex: 1; background: linear-gradient(var(--bar), var(--bar)) 0 50% / 40% 8px no-repeat; }
+.skeleton .gname { background: linear-gradient(var(--bar), var(--bar)) 0 50% / 62% 12px no-repeat; }
+.skeleton .gfacts { background: linear-gradient(var(--bar), var(--bar)) 0 50% / 36% 10px no-repeat; }
+.skeleton .gdesign, .skeleton .gtraits {
+  min-height: 2.7em; background: linear-gradient(var(--bar), var(--bar)) 0 0.25em / 88% 10px no-repeat, linear-gradient(var(--bar), var(--bar)) 0 1.6em / 54% 10px no-repeat;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton .gthumb, .skeleton .gbody, .skeleton .glayers { animation: breathe 1.1s ease-in-out infinite alternate; }
+}
 .stage-main { min-width: 0; }
 .stage { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; }
 .ruler { position: sticky; top: 12px; width: 84px; max-height: calc(100vh - 24px); display: flex; flex-direction: column; font: 11px var(--mono); color: var(--muted); }
@@ -270,6 +317,9 @@ table.tensors td.num { text-align: right; white-space: nowrap; color: var(--bran
 @keyframes pulse { from { transform: scale(0.6); opacity: 0.9; } to { transform: scale(2.2); opacity: 0; } }
 @keyframes breathe { from { opacity: 0.35; } to { opacity: 0.8; } }
 @keyframes rise { from { opacity: 0.4; transform: translateY(3px); } }
+@media (max-width: 1100px) {
+  .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 900px) {
   .wrap { padding: 20px 12px 40px; }
   h1 { font-size: 28px; }
@@ -284,6 +334,9 @@ table.tensors td.num { text-align: right; white-space: nowrap; color: var(--bran
   aside { max-height: none; }
   .paper svg.step-view { min-width: 0; }
   button.primary { flex: 1 1 auto; }
+}
+@media (max-width: 560px) {
+  .gallery-grid { grid-template-columns: minmax(0, 1fr); }
 }
 </style>
 </head>
@@ -313,6 +366,11 @@ table.tensors td.num { text-align: right; white-space: nowrap; color: var(--bran
   <div class="msg progress" id="progress" role="status" aria-live="polite"></div>
   <div class="msg error" id="error" role="alert"></div>
   <div class="msg note" id="notes"></div>
+  <section class="gallery" id="gallery" aria-labelledby="gallery-title" hidden>
+    <h2 id="gallery-title" class="gallery-label"></h2>
+    <p class="gallery-note" id="gallery-note"></p>
+    <div class="gallery-grid" id="gallery-grid"></div>
+  </section>
   <main id="main" hidden>
     <section aria-label="Architecture diagram">
       <div class="toolbar">

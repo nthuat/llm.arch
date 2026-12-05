@@ -82,6 +82,14 @@ async function getInfo(repo) {
   return { files, gated: Boolean(info.gated) };
 }
 
+/** The config.json of `repo` and the text config inside it, checked to be a decoder-only transformer's. */
+async function readConfig(repo, gated) {
+  const rawConfig = await getRepoJson(repo, "config.json", gated);
+  const config = isObject(rawConfig.text_config) ? rawConfig.text_config : rawConfig;
+  validateConfig(repo, config);
+  return { rawConfig, config };
+}
+
 function validateConfig(repo, config) {
   const missing = REQUIRED_KEYS.filter((k) => !Number.isInteger(config[k]) || config[k] <= 0);
   if (missing.length) {
@@ -187,9 +195,7 @@ async function loadModel(repo, baseOf, onProgress, hops) {
     return followAdapter(repo, baseOf, onProgress, hops);
   }
   onProgress("Reading config.json...");
-  const rawConfig = await getRepoJson(repo, "config.json", gated);
-  const config = isObject(rawConfig.text_config) ? rawConfig.text_config : rawConfig;
-  validateConfig(repo, config);
+  const { rawConfig, config } = await readConfig(repo, gated);
   const tensors = await readTensors(repo, files, gated, onProgress);
   return { repo, baseOf, config, rawConfig, tensors };
 }
@@ -206,4 +212,20 @@ async function followAdapter(repo, baseOf, onProgress, hops) {
 
 export function fetchModel(repo, onProgress = () => {}) {
   return loadModel(repo, null, onProgress, 0);
+}
+
+/** A model from its config.json alone: no file listing, no safetensors headers. Enough for buildArch to draw a card. */
+export async function fetchConfigOnly(repo) {
+  const { rawConfig, config } = await readConfig(repo, false);
+  return { repo, baseOf: null, config, rawConfig, tensors: new Map() };
+}
+
+const TRENDING_URL = `${HF}/api/models?sort=trendingScore&direction=-1&limit=100&library=transformers`
+  + ["gated", "safetensors", "trendingScore", "likes", "pipeline_tag", "tags"].map((f) => `&expand[]=${f}`).join("");
+
+/** The top 100 transformers models by trending score, as the API lists them. */
+export async function fetchTrending() {
+  const list = await getJson(TRENDING_URL, "huggingface.co", "the trending list");
+  if (!Array.isArray(list)) throw new HfError("bad_data", "The trending list is not an array.");
+  return list;
 }

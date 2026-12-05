@@ -1,5 +1,5 @@
 // UI shell. State {model, layer, part, title, mode, step, pos} is mirrored to the query string so every view is a link.
-import { HfError, fetchModel, parseRepoInput } from "./hf.js";
+import { HfError, fetchConfigOnly, fetchModel, fetchTrending, parseRepoInput } from "./hf.js";
 import { PARTS, buildArch } from "./arch.js";
 import { renderSvg, thumbnailSvg } from "./diagram.js";
 import { changes, designOf, designsOf, layerList } from "./designs.js";
@@ -9,6 +9,7 @@ import { h, panelNodes } from "./panel.js";
 import { DEFAULT_POSITION, modelTotals, stepsFor } from "./steps.js";
 import { clampPosition, maxPosition, stepperNodes } from "./stepper.js";
 import { copyLink, downloadPng, downloadSvg } from "./export.js";
+import { candidatesOf, cardOf, compactParams, dedupeByType, specialOf, summaryOf } from "./trending.js";
 
 const EXAMPLES = [
   "poolside/Laguna-S-2.1", "Nanbeige/Nanbeige4.2-3B", "Qwen/Qwen4-35B-A3B",
@@ -21,11 +22,15 @@ const THEME_LABEL = { dark: "Switch to light theme", light: "Switch to dark them
 // Fixed per attention type so "full attention" reads the same color on every model. The colors live in index.html as --kind-* per page theme.
 const COLORED_KINDS = new Set(["full_attention", "sliding_attention", "linear_attention", "chunked_attention"]);
 const FIRST_LAYER_STEP = 1; // step 0 is the embedding lookup, before the layer
+const GALLERY_SIZE = 8;
+const GALLERY_BATCH = 4; // config.json requests in flight at once
+const TRENDING_CACHE = { key: "trending-candidates", maxAgeMs: 60 * 60 * 1000 };
 
 const $ = (id) => document.getElementById(id);
 const el = {
   form: $("form"), input: $("model-input"), draw: $("draw"), chips: $("chips"), progress: $("progress"), error: $("error"),
   notes: $("notes"), main: $("main"), title: $("title-input"), strip: $("strip"), legend: $("legend"),
+  gallery: $("gallery"), galleryTitle: $("gallery-title"), galleryNote: $("gallery-note"), galleryGrid: $("gallery-grid"),
   designs: $("designs"), ruler: $("ruler"), preview: $("preview"),
   diagram: $("diagram"), panel: $("panel"), share: $("share-url"), modes: document.querySelectorAll("[data-mode]"),
 };
@@ -37,6 +42,8 @@ let loadId = 0;
 const narrow = matchMedia("(max-width: 900px)"); // the same breakpoint the stylesheet stacks the page at
 const canHover = matchMedia("(hover: hover)");
 const thumbs = new WeakMap(); // arch -> Map(page theme + design key -> thumbnail svg)
+/** The gallery's cards, with the arch each was built from so a theme switch redraws without fetching. */
+let gallery = { started: false, loading: true, trending: true, cards: [], archs: new Map() };
 /** @type {PageTheme} */
 let pageTheme = document.documentElement.dataset.theme === "dark" ? "dark" : "light"; // resolved before first paint by the script in index.html
 
@@ -117,8 +124,7 @@ function pageSvg() {
 const kindColor = (type) => `var(--kind-${COLORED_KINDS.has(type) ? type : "other"})`;
 
 /** A design's decoder block as a small picture, drawn once per design. */
-function thumbOf(design) {
-  const { arch } = session;
+function thumbNode(arch, design) {
   if (!thumbs.has(arch)) thumbs.set(arch, new Map());
   const cache = thumbs.get(arch);
   const key = `${pageTheme}/${design.key}`;
@@ -126,6 +132,105 @@ function thumbOf(design) {
   const node = h("span", { class: "thumb", "aria-hidden": "true" });
   node.innerHTML = cache.get(key);
   return node;
+}
+
+const thumbOf = (design) => thumbNode(session.arch, design);
+
+// ---------- gallery ----------
+
+const NOTE_TRENDING = "Open models with safetensors weights. Fine-tunes and quantized copies are left out.";
+const NOTE_FALLBACK = "The trending list could not be reached, so these are example models.";
+
+/** One bar per layer, layer 0 on the left, coloured like the ruler; dense layers fade when the model also has MoE layers. */
+function layerBars(arch) {
+  const mixed = new Set(arch.layers.map((l) => l.mlpType)).size > 1;
+  return h("span", { class: "glayers", title: "Layer pattern, layer 0 on the left" },
+    h("span", { class: "gbars", "aria-hidden": "true" }, ...arch.layers.map((l) =>
+      h("i", { style: `--k: ${kindColor(l.attnType)}`, ...(mixed && l.mlpType !== "moe" ? { "data-dense": "" } : {}) }))),
+    h("span", { class: "gcount" }, `${arch.layers.length} layers`));
+}
+
+function galleryCard(card) {
+  const arch = gallery.archs.get(card.repo);
+  const facts = [card.params ? compactParams(card.params) : null, card.moe ? `MoE · ${card.moe.experts} experts` : null].filter(Boolean);
+  const special = specialOf(card);
+  // The swatch sticks to the first word of its part, so a line never ends on a lone swatch.
+  const summary = summaryOf(card).flatMap((part, i) => {
+    const [first, ...rest] = part.text.split(" ");
+    return [i ? " · " : "", h("span", { class: "gpart" }, h("i", { class: "gswatch", style: `--k: ${kindColor(part.kind)}` }), first), rest.length ? ` ${rest.join(" ")}` : ""];
+  });
+  return h("a", { class: "gcard", href: `?model=${card.repo}`, "data-repo": card.repo },
+    h("span", { class: "gthumb" }, thumbNode(arch, card.main)),
+    h("span", { class: "gbody" },
+      h("span", { class: "gtop" }, h("span", { class: "gorg" }, card.org), gallery.trending ? h("span", { class: "grank" }, `#${card.rank}`) : null),
+      h("strong", { class: "gname", title: card.repo }, card.name),
+      h("span", { class: "gfacts" }, facts.join(" · ")),
+      h("span", { class: "gdesign" }, ...summary),
+      h("span", { class: "gtraits", "data-plain": String(special.plain) }, special.text)),
+    layerBars(arch));
+}
+
+/** The same boxes as a card with blank text, so the page does not jump when the cards fill in. */
+const gallerySkeleton = () => h("span", { class: "gcard skeleton", "aria-hidden": "true" },
+  h("span", { class: "gthumb" }),
+  h("span", { class: "gbody" }, h("span", { class: "gtop" }, h("span", { class: "gorg" }, "\u00a0")), h("span", { class: "gname" }, "\u00a0"),
+    h("span", { class: "gfacts" }, "\u00a0"), h("span", { class: "gdesign" }, "\u00a0"), h("span", { class: "gtraits" }, "\u00a0")),
+  h("span", { class: "glayers" }, h("span", { class: "gbars" }), h("span", { class: "gcount" }, "\u00a0")));
+
+function renderGallery() {
+  const { cards, loading } = gallery;
+  el.galleryTitle.textContent = gallery.trending ? "Trending on Hugging Face" : "Try these models";
+  el.galleryNote.textContent = gallery.trending ? NOTE_TRENDING : NOTE_FALLBACK;
+  const pending = loading ? Array.from({ length: GALLERY_SIZE - cards.length }, gallerySkeleton) : [];
+  el.galleryGrid.setAttribute("aria-busy", String(loading));
+  el.galleryGrid.replaceChildren(...cards.map(galleryCard), ...pending);
+  el.gallery.hidden = Boolean(session) || (!loading && cards.length === 0);
+}
+
+/** The trending candidates, from the last hour's copy when there is one; the examples when the API cannot be reached. */
+async function trendingCandidates() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TRENDING_CACHE.key) ?? "null");
+    if (saved && Date.now() - saved.at < TRENDING_CACHE.maxAgeMs && saved.candidates.length) return saved.candidates;
+  } catch { /* no storage, or a damaged copy: ask again */ }
+  const candidates = candidatesOf(await fetchTrending());
+  try { localStorage.setItem(TRENDING_CACHE.key, JSON.stringify({ at: Date.now(), candidates })); } catch { /* private mode: ask again next time */ }
+  return candidates;
+}
+
+async function cardFor(candidate, rank) {
+  const source = await fetchConfigOnly(candidate.repo);
+  const arch = buildArch(source);
+  gallery.archs.set(candidate.repo, arch);
+  return cardOf(candidate, arch, rank, String(source.rawConfig.model_type ?? candidate.repo));
+}
+
+/** Reads candidates a few at a time until the gallery is full. A repo that fails is skipped, so one bad config never blanks it. */
+async function fillGallery(candidates) {
+  for (let i = 0; i < candidates.length && gallery.cards.length < GALLERY_SIZE; i += GALLERY_BATCH) {
+    const batch = candidates.slice(i, i + GALLERY_BATCH);
+    const settled = await Promise.allSettled(batch.map((c, j) => cardFor(c, i + j + 1)));
+    const found = settled.filter((r) => r.status === "fulfilled").map((r) => r.value);
+    gallery.cards = dedupeByType([...gallery.cards, ...found]).slice(0, GALLERY_SIZE).map((c, n) => ({ ...c, rank: n + 1 }));
+    renderGallery();
+  }
+}
+
+async function startGallery() {
+  if (gallery.started) return renderGallery();
+  gallery.started = true;
+  renderGallery();
+  let candidates;
+  try {
+    candidates = await trendingCandidates();
+  } catch (error) {
+    console.error(error);
+    gallery.trending = false;
+    candidates = EXAMPLES.map((repo) => ({ repo, params: 0, trendingScore: 0, likes: 0, pipeline: "text-generation" }));
+  }
+  await fillGallery(candidates);
+  gallery.loading = false;
+  renderGallery();
 }
 
 /** Pick a layer of `design`: the layer on screen if it already draws that design, else the design's first layer. */
@@ -309,12 +414,14 @@ async function load(input, view) {
     showMessage(el.progress, "");
     showMessage(el.notes, notesFor(session));
     render();
+    el.gallery.hidden = true;
   } catch (error) {
     if (id !== loadId) return;
     session = null;
     el.main.hidden = true;
     showMessage(el.progress, "");
     showMessage(el.error, friendly(error));
+    startGallery();
   } finally {
     if (id === loadId) {
       document.body.dataset.ready = "1";
@@ -335,6 +442,7 @@ function applyTheme(theme) {
   toggle.setAttribute("aria-label", THEME_LABEL[theme]);
   toggle.title = THEME_LABEL[theme];
   if (session) render();
+  else if (gallery.started) renderGallery();
 }
 
 function wireTheme() {
@@ -369,6 +477,14 @@ function moveLayer(delta, container) {
 
 function wireEvents() {
   el.input.addEventListener("input", syncDraw);
+  el.galleryGrid.addEventListener("click", async (e) => {
+    const link = e.target.closest("a[data-repo]");
+    // Modified clicks keep the link's own job: open it in a new tab.
+    if (!link || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    await load(link.dataset.repo, { layer: 0, part: null, title: "" });
+    if (session) scrollTo(0, 0);
+  });
   el.form.addEventListener("submit", (e) => {
     e.preventDefault();
     load(el.input.value, { layer: 0, part: null, title: "" });
@@ -439,7 +555,10 @@ function init() {
   wireTheme();
   const initial = readUrl();
   if (initial.model) load(initial.model, initial);
-  else document.body.dataset.ready = "1";
+  else {
+    document.body.dataset.ready = "1";
+    startGallery();
+  }
 }
 
 init();
