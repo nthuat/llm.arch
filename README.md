@@ -11,6 +11,7 @@ Example: https://thuat.dev/llm.arch/?model=poolside/Laguna-S-2.1&layer=3&part=at
 - Click a block (attention, feed forward, norms, embedding, LM head) to read what it does for this model, the config keys behind it, and the real tensors with their shapes and parameter counts.
 - Pick any layer in the layer strip. The diagram follows it, so a dense first layer or a full-attention layer between sliding-window layers shows as itself.
 - Parameter totals split into core, embedding, MTP and vision, plus the core parameters active per token for MoE models.
+- Switch to Step through to follow one token through the selected layer, block by block. Each step highlights its block in the diagram and shows the real tensor shapes, the FLOPs, the bytes of weights and KV cache read, and the KV bytes written. A token position input prices the attention scan, and a totals card sums FLOPs, memory traffic and KV cache for the whole model. Linear attention and MLA numbers are marked as estimates.
 - Download the diagram as SVG or PNG, or copy a link that reopens the same model, layer and block.
 
 ## How it works
@@ -47,6 +48,7 @@ python3 arch_svg.py poolside/Laguna-S-2.1 --title "Laguna S 2.1 (118B-A8B)"   # 
 
 ## Limits
 
+- Step-through counts bf16 weights (2 bytes per parameter), one token at batch size 1, and leaves out sparse-attention indexer keys and activation traffic.
 - Gated models cannot be read yet, because the page has no access-token input.
 - Only the `main` revision is read.
 - The diagram draws a standard pre-norm decoder block. Hyper-connections, n-gram embeddings, differential attention and sparse-attention indexers show up in the tensor tables but are not drawn.
