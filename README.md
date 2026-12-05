@@ -1,0 +1,53 @@
+# llm.arch
+
+Interactive architecture diagrams for Hugging Face LLMs, in the style of Sebastian Raschka's model comparisons. Paste a model link and the page draws the transformer block, the MoE or FFN module, and the layer pattern from the repo's `config.json` and safetensors headers. No weights are downloaded.
+
+Live: https://nthuat.github.io/llm.arch/
+
+Example: https://nthuat.github.io/llm.arch/?model=poolside/Laguna-S-2.1&layer=3&part=attn
+
+## What it shows
+
+- Click a block (attention, feed forward, norms, embedding, LM head) to read what it does for this model, the config keys behind it, and the real tensors with their shapes and parameter counts.
+- Pick any layer in the layer strip. The diagram follows it, so a dense first layer or a full-attention layer between sliding-window layers shows as itself.
+- Parameter totals split into core, embedding, MTP and vision, plus the core parameters active per token for MoE models.
+- Download the diagram as SVG or PNG, or copy a link that reopens the same model, layer and block.
+
+## How it works
+
+The browser calls three Hugging Face endpoints, all of which allow cross-origin requests:
+
+1. `/api/models/{repo}` for the file list. A repo with only `adapter_config.json` is followed to its base model.
+2. `/{repo}/resolve/main/config.json`. Multimodal configs are unwrapped to `text_config`.
+3. A `Range` request for the first 256 KB of each safetensors shard. A safetensors file starts with an 8-byte little-endian header length followed by a JSON table of tensor names, dtypes and shapes, which is all the diagram needs.
+
+`docs/hf.js` is the only module that talks to the network and validates what comes back. `docs/arch.js` turns config and tensors into an architecture model, and `docs/diagram.js` renders it to SVG. Both are pure functions.
+
+## Run locally
+
+```bash
+python3 -m http.server 8000 --directory docs
+# open http://localhost:8000/?model=Nanbeige/Nanbeige4.2-3B
+```
+
+Tests (Node 22, no dependencies):
+
+```bash
+cd docs && npm test
+```
+
+## Command-line tools
+
+Two Python scripts do the same reading from a terminal. They need `huggingface_hub`.
+
+```bash
+python3 inspect_arch.py poolside/Laguna-S-2.1     # config, grouped tensors, parameter breakdown
+python3 arch_svg.py poolside/Laguna-S-2.1 --title "Laguna S 2.1 (118B-A8B)"   # static SVG diagram
+```
+
+## Limits
+
+- Gated models cannot be read yet, because the page has no access-token input.
+- Only the `main` revision is read.
+- The diagram draws a standard pre-norm decoder block. Hyper-connections, n-gram embeddings, differential attention and sparse-attention indexers show up in the tensor tables but are not drawn.
+- A feed-forward block is drawn as gated (SwiGLU-style) even for models with a plain GELU MLP.
