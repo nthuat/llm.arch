@@ -112,3 +112,13 @@ export function kindName(arch, type) {
   const pick = ["gated_deltanet", "kimi_delta_attention", "sparse_attention"].map((id) => arch.mechanisms.find((m) => m.id === id)).find((m) => m && covers(m));
   return pick ? (pick.name.length <= 16 ? pick.name : pick.short) : null;
 }
+
+/** Each attention kind in layer order, named by its mechanism when one covers it, with how many layers use it. */
+export function kindLegend(arch) {
+  const types = [...new Set(arch.layers.map((l) => l.attnType))];
+  return types.map((type) => ({
+    type,
+    name: kindName(arch, type) ?? type.replace(/_/g, " "),
+    count: arch.layers.filter((l) => l.attnType === type).length,
+  }));
+}

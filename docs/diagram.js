@@ -259,11 +259,13 @@ function heading(arch, title, hue) {
  * The static architecture diagram, and the only thing the downloads use.
  * `layer` is a decoder layer index, `part` a PARTS id to outline (or null), `theme` "light" (the export) or "night" (the page).
  */
-export function renderSvg(arch, { layer = 0, part = null, title, theme = "light" } = {}) {
+/** `strip`: the page shows a layer strip beside the diagram, so the layer-pattern panel is left out. */
+export function renderSvg(arch, { layer = 0, part = null, title, theme = "light", strip = false } = {}) {
   T = THEMES[theme];
   const hue = hueOf(arch);
   const current = arch.layers[layer] ?? arch.layers[0];
-  const p = place(layoutOf(arch, layer, PAINTERS));
+  const layout = layoutOf(arch, layer, PAINTERS);
+  const p = place(strip ? { ...layout, insets: layout.insets.filter((s) => s.id !== "pattern") } : layout);
   const insets = p.insets.map((s) => s.draw({ x: s.x, y: s.y, w: s.w, h: s.h }, { arch, layer: current, dark: hue.em, anchor: s.anchorRow }));
   const body = [
     heading(arch, title, hue),

@@ -2,6 +2,7 @@
 import { HfError, fetchModel, parseRepoInput } from "./hf.js";
 import { PARTS, buildArch } from "./arch.js";
 import { renderSvg } from "./diagram.js";
+import { kindLegend } from "./effects.js";
 import { renderStepSvg } from "./stage.js";
 import { h, panelNodes } from "./panel.js";
 import { DEFAULT_POSITION, modelTotals, stepsFor } from "./steps.js";
@@ -102,13 +103,12 @@ const exportSvg = () => renderSvg(session.arch, { layer: state.layer, title: eff
 /** What the page shows: the static diagram in the night theme, or the step-through picture while stepping. */
 function pageSvg() {
   const view = { layer: state.layer, title: effectiveTitle() };
-  if (!journey?.steps) return renderSvg(session.arch, { ...view, part: state.part, theme: "night" });
+  if (!journey?.steps) return renderSvg(session.arch, { ...view, part: state.part, theme: "night", strip: true });
   return renderStepSvg(session.arch, { ...view, steps: journey.steps, idx: journey.idx, pos: state.pos, compact: narrow.matches });
 }
 
 function renderStrip() {
   const { layers } = session.arch;
-  const kinds = [...new Set(layers.map((l) => l.attnType))];
   const color = (type) => KIND_COLORS[type] ?? OTHER_KIND_COLOR;
   el.strip.replaceChildren(...layers.map((layer) => h("button", {
     type: "button", "data-layer": layer.index, "data-moe": String(layer.mlpType === "moe"),
@@ -117,9 +117,11 @@ function renderStrip() {
     title: `Layer ${layer.index}: ${layer.attnType.replace(/_/g, " ")}, ${layer.mlpType}`,
     style: `--k:${color(layer.attnType)}`,
   }, String(layer.index))));
-  const swatches = kinds.map((k) => h("span", {}, h("i", { style: `--k:${color(k)}` }), k.replace(/_/g, " ")));
+  const { pattern } = session.arch;
+  const swatches = kindLegend(session.arch).map((k) => h("span", {}, h("i", { style: `--k:${color(k.type)}` }), `${k.name} ×${k.count}`));
+  const cycle = pattern?.repeat > 1 ? h("span", {}, `repeats every ${pattern.cycle.length} layers`) : "";
   const hasMoe = layers.some((l) => l.mlpType === "moe");
-  el.legend.replaceChildren(...swatches, hasMoe ? h("span", {}, h("i", { class: "stripe" }), "white bar = MoE feed-forward") : "");
+  el.legend.replaceChildren(...swatches, cycle, hasMoe ? h("span", {}, h("i", { class: "stripe" }), "white bar = MoE feed-forward") : "");
 }
 
 function buildJourney() {

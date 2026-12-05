@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildArch } from "./arch.js";
 import { renderSvg } from "./diagram.js";
-import { kindName } from "./effects.js";
+import { kindLegend, kindName } from "./effects.js";
 import { layoutOf, place } from "./layout.js";
 import { blockMask } from "./maskgen.js";
 import { wrap } from "./textfit.js";
@@ -121,6 +121,20 @@ describe("effects of detected mechanisms", () => {
     assert.match(svg, /Layers 3, 7: QSA/);
     assert.match(svg, /← layer 3</);
     assert.doesNotMatch(svg, /Layer 4:/);
+  });
+
+  it("names and counts each attention kind for the layer strip's legend", () => {
+    assert.deepEqual(kindLegend(qwen4), [
+      { type: "linear_attention", name: "Gated DeltaNet", count: 6 },
+      { type: "full_attention", name: "QSA", count: 2 },
+    ]);
+    assert.deepEqual(kindLegend(plain), [{ type: "full_attention", name: "full attention", count: 1 }]);
+  });
+
+  it("leaves the layer-pattern panel out of the page view, where the layer strip shows the pattern", () => {
+    const arch = { ...qwen4, pattern: { cycle: ["linear_attention", "linear_attention", "linear_attention", "full_attention"], repeat: 2, ratio: "3:1" } };
+    assert.match(renderSvg(arch, { layer: 3 }), /3:1 ratio/);
+    assert.doesNotMatch(renderSvg(arch, { layer: 3, theme: "night", strip: true }), /3:1 ratio/);
   });
 
   it("adds the sandwich norm rows between the sublayers and their adds", () => {
