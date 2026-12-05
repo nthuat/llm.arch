@@ -58,7 +58,33 @@ main[hidden] { display: none; }
 .paper { background: var(--paper); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
 .paper svg { display: block; width: 100%; height: auto; min-width: 760px; }
 .paper [data-part]:hover { filter: brightness(0.93); }
-aside { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+.side { position: sticky; top: 12px; max-height: calc(100vh - 24px); display: flex; flex-direction: column; gap: 8px; }
+aside { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.mode-toggle { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--card); }
+.mode-toggle button { flex: 1; border: 0; border-radius: 0; }
+.mode-toggle button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button:disabled:hover { border-color: var(--border); }
+.step-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.step-head { display: flex; align-items: baseline; gap: 10px; }
+.step-head h2 { font-size: 16px; }
+.counter { font: 12px var(--mono); color: var(--accent); background: var(--accent-soft); padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.ops { margin: 10px 0; }
+.op { margin-bottom: 6px; }
+.op-label { display: block; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+.op code { font: 12.5px var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+dl.metrics { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; font-size: 13px; }
+dl.metrics dt { color: var(--muted); }
+dl.metrics dd { margin: 0; font-family: var(--mono); }
+.step-nav { display: flex; gap: 8px; margin-top: 12px; }
+.step-nav button { flex: 1; }
+.pos-field { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.pos-field label { font-size: 13px; font-weight: 600; }
+.pos-field input { width: 9em; font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--fg); }
+.pos-field input[aria-invalid] { border-color: var(--err-fg); }
+.field-error { flex-basis: 100%; margin: 0; color: var(--err-fg); font-size: 12.5px; }
+.field-error:empty { display: none; }
+.totals-card { margin-top: 14px; border-top: 1px solid var(--border); }
 aside h2 { font-size: 18px; margin: 0; }
 aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 16px 0 6px; }
 .sub { color: var(--muted); font-size: 13px; margin: 2px 0 8px; }
@@ -77,7 +103,8 @@ table.tensors td.num { text-align: right; white-space: nowrap; }
 .empty { color: var(--muted); font-size: 13px; margin: 0; }
 @media (max-width: 900px) {
   main { grid-template-columns: minmax(0, 1fr); }
-  aside { position: static; max-height: none; }
+  .side { position: static; max-height: none; }
+  aside { max-height: none; }
 }
 </style>
 </head>
@@ -109,7 +136,13 @@ table.tensors td.num { text-align: right; white-space: nowrap; }
       </div>
       <div class="paper" id="diagram"></div>
     </section>
-    <aside id="panel" aria-live="polite"></aside>
+    <div class="side">
+      <div class="mode-toggle" role="group" aria-label="Panel mode">
+        <button type="button" data-mode="explore" aria-pressed="true">Explore</button>
+        <button type="button" data-mode="step" aria-pressed="false">Step through</button>
+      </div>
+      <aside id="panel" aria-live="polite"></aside>
+    </div>
   </main>
 </div>
 <script type="module" src="app.js"></script>

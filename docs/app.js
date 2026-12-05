@@ -1,8 +1,10 @@
-// UI shell. State {model, layer, part, title} is mirrored to the query string so every view is a link.
+// UI shell. State {model, layer, part, title, mode, step, pos} is mirrored to the query string so every view is a link.
 import { HfError, fetchModel, parseRepoInput } from "./hf.js";
 import { PARTS, buildArch } from "./arch.js";
 import { renderSvg } from "./diagram.js";
 import { h, panelNodes } from "./panel.js";
+import { DEFAULT_POSITION, modelTotals, stepsFor } from "./steps.js";
+import { clampPosition, maxPosition, stepperNodes } from "./stepper.js";
 import { copyLink, downloadPng, downloadSvg } from "./export.js";
 
 const EXAMPLES = [
@@ -14,16 +16,18 @@ const KIND_COLORS = {
   full_attention: "#2f6fb0", sliding_attention: "#d9822b", linear_attention: "#3f9a6c", chunked_attention: "#8a5cb8",
 };
 const OTHER_KIND_COLOR = "#6b7280";
+const FIRST_LAYER_STEP = 1; // step 0 is the embedding lookup, before the layer
 
 const $ = (id) => document.getElementById(id);
 const el = {
   form: $("form"), input: $("model-input"), chips: $("chips"), progress: $("progress"), error: $("error"),
   notes: $("notes"), main: $("main"), title: $("title-input"), strip: $("strip"), legend: $("legend"),
-  diagram: $("diagram"), panel: $("panel"), share: $("share-url"),
+  diagram: $("diagram"), panel: $("panel"), share: $("share-url"), modes: document.querySelectorAll("[data-mode]"),
 };
 
-let state = { model: null, layer: 0, part: null, title: "" };
+let state = { model: null, layer: 0, part: null, title: "", mode: "explore", step: 0, pos: DEFAULT_POSITION };
 let session = null; // { source, arch } for state.model
+let journey = null; // step-mode steps, totals and clamped step index for the current render
 let loadId = 0;
 
 // ---------- state <-> URL ----------
@@ -32,7 +36,11 @@ function readUrl() {
   const q = new URLSearchParams(location.search);
   const layer = Number.parseInt(q.get("layer") ?? "", 10);
   const part = q.get("part");
+  const step = Number.parseInt(q.get("step") ?? "", 10);
   return {
+    mode: q.get("mode") === "step" ? "step" : "explore",
+    step: Number.isInteger(step) && step >= 0 ? step : 0,
+    pos: q.get("pos"),
     model: q.get("model"),
     layer: Number.isInteger(layer) && layer >= 0 ? layer : 0,
     part: part && Object.hasOwn(PARTS, part) ? part : null,
@@ -45,6 +53,11 @@ function writeUrl() {
   if (state.model) q.set("model", state.model);
   if (state.model && (state.layer || state.part)) q.set("layer", String(state.layer));
   if (state.part) q.set("part", state.part);
+  if (state.model && state.mode === "step") {
+    q.set("mode", "step");
+    q.set("step", String(state.step));
+    q.set("pos", String(state.pos));
+  }
   if (state.title) q.set("title", state.title);
   const query = q.toString().replace(/%2F/g, "/"); // slashes are legal in a query and keep org/name readable
   history.replaceState(null, "", query ? `?${query}` : location.pathname);
@@ -99,15 +112,47 @@ function renderStrip() {
   el.legend.replaceChildren(...swatches, hasMoe ? h("span", {}, h("i", { class: "stripe" }), "white bar = MoE feed-forward") : "");
 }
 
+function buildJourney() {
+  const { arch, source } = session;
+  try {
+    const steps = stepsFor(arch, source.config, state.layer, { position: state.pos });
+    const totals = modelTotals(arch, source.config, { position: state.pos });
+    return { steps, totals, idx: Math.min(state.step, steps.length - 1) };
+  } catch (error) {
+    console.error(error);
+    return { error: `Could not build the step-through for this model: ${error.message}` };
+  }
+}
+
+function stepPanel() {
+  if (journey.error) return [h("p", { class: "msg error", role: "alert" }, journey.error)];
+  return stepperNodes({
+    arch: session.arch, ...journey, pos: state.pos,
+    onStep: (step) => setState({ step }), onPos: (pos) => setState({ pos }),
+  });
+}
+
+/** Elements marked data-focus are rebuilt on every render, so put focus back on the matching one. */
+function restoreFocus(key) {
+  const target = el.panel.querySelector(`[data-focus="${key}"]:not(:disabled)`) ?? el.panel.querySelector('[data-focus="card"]');
+  target?.focus();
+}
+
 function render(refocus = null) {
+  const stepping = state.mode === "step";
+  const focusKey = el.panel.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  journey = stepping ? buildJourney() : null;
+  const part = stepping ? journey.steps?.[journey.idx].part ?? null : state.part;
   el.main.hidden = false;
   renderStrip();
-  el.diagram.innerHTML = svgFor(state.part);
-  el.panel.replaceChildren(...panelNodes({
+  el.modes.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === state.mode)));
+  el.diagram.innerHTML = svgFor(part);
+  el.panel.replaceChildren(...(stepping ? stepPanel() : panelNodes({
     ...session, layerIndex: state.layer, part: state.part,
-    onPart: (part) => setState({ part }),
-  }));
+    onPart: (next) => setState({ part: next }),
+  })));
   if (refocus) el.diagram.querySelector(`[data-part="${refocus}"]`)?.focus();
+  else if (focusKey) restoreFocus(focusKey);
 }
 
 // ---------- loading ----------
@@ -132,7 +177,10 @@ async function load(input, view) {
     session = { source, arch };
     el.input.value = repo;
     el.title.value = view.title || arch.title;
-    state = { model: repo, layer: Math.min(view.layer, arch.layers.length - 1), part: view.part, title: view.title };
+    state = {
+      model: repo, layer: Math.min(view.layer, arch.layers.length - 1), part: view.part, title: view.title,
+      mode: view.mode ?? state.mode, step: view.step ?? 0, pos: clampPosition(view.pos ?? state.pos, maxPosition(arch)),
+    };
     writeUrl();
     showMessage(el.progress, "");
     showMessage(el.notes, notesFor(session));
@@ -150,9 +198,21 @@ async function load(input, view) {
 
 // ---------- events ----------
 
+/** In step mode a block click jumps to the first step that runs that block. */
+function selectPart(part, options) {
+  if (state.mode !== "step") return setState({ part }, options);
+  const first = journey?.steps?.findIndex((s) => s.part === part) ?? -1;
+  if (first >= 0) setState({ step: first }, options);
+}
+
+function moveStep(delta) {
+  if (!journey?.steps) return;
+  setState({ step: Math.max(0, Math.min(journey.steps.length - 1, journey.idx + delta)) });
+}
+
 function moveLayer(delta, buttons) {
   const next = Math.max(0, Math.min(buttons.length - 1, state.layer + delta));
-  setState({ layer: next });
+  setState({ layer: next, step: FIRST_LAYER_STEP });
   el.strip.querySelector(`[data-layer="${next}"]`)?.focus();
 }
 
@@ -163,18 +223,25 @@ function wireEvents() {
   });
   el.diagram.addEventListener("click", (e) => {
     const part = e.target.closest("[data-part]")?.dataset.part;
-    if (part) setState({ part });
+    if (part) selectPart(part);
   });
   el.diagram.addEventListener("keydown", (e) => {
     const part = e.target.closest?.("[data-part]")?.dataset.part;
     if (part && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
-      setState({ part }, { refocus: part });
+      selectPart(part, { refocus: part });
     }
   });
   el.strip.addEventListener("click", (e) => {
     const index = e.target.closest("[data-layer]")?.dataset.layer;
-    if (index !== undefined) setState({ layer: Number(index) });
+    if (index !== undefined) setState({ layer: Number(index), step: FIRST_LAYER_STEP });
+  });
+  el.modes.forEach((b) => b.addEventListener("click", () => setState({ mode: b.dataset.mode })));
+  el.panel.addEventListener("keydown", (e) => {
+    const deltas = { ArrowLeft: -1, ArrowRight: 1 };
+    if (state.mode !== "step" || !(e.key in deltas) || e.target.matches("input")) return;
+    e.preventDefault();
+    moveStep(deltas[e.key]);
   });
   el.strip.addEventListener("keydown", (e) => {
     const deltas = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity };
