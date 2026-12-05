@@ -12,21 +12,16 @@ Example: https://llm-arch-explorer.vercel.app/?model=Qwen/Qwen4-35B-A3B&layer=3&
 
 ## What it shows
 
-- The start page lists the models trending on Hugging Face, one card per architecture. Each card shows the model's decoder block, its size and experts, its layer designs, and one coloured bar per layer. Gated models, fine-tunes and quantized copies of other repos' models are left out. Click a card to draw the model.
-- Click a block (attention, feed forward, norms, embedding, LM head) to read what it does for this model, the config keys behind it, and the real tensors with their shapes and parameter counts.
-- The overview lists the mechanisms the config and tensor names reveal, such as QK-Norm, Gated DeltaNet, sparse-attention indexers, hyper-connections, n-gram embeddings, output gates, sandwich norms, attention sinks, MLA and partial RoPE, each with the model's real numbers, the layers it sits on, and a short explanation tied to the modeling code it was read from (`docs/mechanisms.js`).
-- Each detected mechanism also changes the diagram, the way Raschka's gallery figures do. Gated residuals relabel the norms and adds with the step names their modeling code uses (input mix and inject for Qwen4, h_pre and h_post for mHC), with the branch count along the residual path. QK-Norm and partial RoPE get side boxes beside attention. Gated DeltaNet, Kimi Delta Attention, sparse attention and MLA relabel the attention block and its head-count callout, and each gets an inset (the recurrent state update, the block mask drawn from the real block size and budget, the latent KV path with its cache size). N-gram embeddings, output gates, attention sinks and sandwich norms add a callout or extra rows. Picking a layer redraws only what applies to that layer. The effects table is `docs/effects.js` and the inset drawings are `docs/insets.js`.
-- Pick any layer on the ruler beside the diagram. Layer 0 sits at the bottom, as in the diagram, and each bar is coloured by its attention type. The diagram follows the layer you pick, so a dense first layer or a full-attention layer between sliding-window layers shows as itself. Cards above the diagram group the layers that draw the same block, such as 30 Gated DeltaNet layers and 10 sparse-attention layers, and say what sets each group apart. Hovering a bar previews that layer and lists what changes from the layer on screen.
-- Parameter totals split into core, embedding, MTP and vision, plus the core parameters active per token for MoE models.
-- Switch to Step through to follow one token through the selected layer, block by block. The diagram follows each step: the model column lights the path the token has taken, and a stage beside it zooms into the current block and draws the operation of that step, such as the three projections, the RoPE rotation, the append to the KV cache, the scan over the cache, or the router picking experts. The step card shows the real tensor shapes, the FLOPs, the bytes of weights and KV cache read, and the KV bytes written. A token position input prices the attention scan, and a totals card sums FLOPs, memory traffic and KV cache for the whole model. Linear attention and MLA numbers are marked as estimates.
-- Download the diagram as SVG or PNG, or copy a link that reopens the same model, layer and block. The downloads are always drawn on white paper.
-- The page opens in a light theme. The button beside the GitHub link switches to dark and remembers the choice.
+- **Trending models.** The start page shows the models trending on Hugging Face, one card per architecture. Click a card to draw it.
+- **Blocks.** Click any block to see what it does in this model, the config keys behind it, and its tensors with shapes and parameter counts.
+- **Mechanisms.** QK-Norm, Gated DeltaNet, MLA, sparse attention, partial RoPE, hyper-connections and more are detected from the config and tensor names, explained, and drawn on the diagram.
+- **Layers.** Pick any layer on the ruler and the diagram redraws for it, so a dense first layer or a full-attention layer among sliding-window ones shows as itself.
+- **Parameters.** Totals split into core, embedding, MTP and vision, plus the parameters active per token for MoE models.
+- **Step through.** Follow one token through a layer, block by block, with the tensor shapes, FLOPs, bytes read and KV cache of each step.
+- **Export.** Download the diagram as SVG or PNG, or copy a link to the current view.
+- **Themes.** Light by default, dark from the header button.
 
 ![Step through: one token in the attention block of Qwen4-35B-A3B's layer 3, scanning 4,096 cached keys, with the FLOPs and bytes read for that step](assets/step-through.png)
-
-| The start page | The dark theme |
-| --- | --- |
-| ![The start page with eight models trending on Hugging Face](assets/start-page.png) | ![DeepSeek-V3 in the dark theme, with multi-head latent attention explained](assets/dark-theme.png) |
 
 ## How it works
 
@@ -37,7 +32,7 @@ The browser calls these Hugging Face endpoints, all of which allow cross-origin 
 3. A `Range` request for the first 256 KB of each safetensors shard. A safetensors file starts with an 8-byte little-endian header length followed by a JSON table of tensor names, dtypes and shapes, which is all the diagram needs.
 4. On the start page only, `/api/models?sort=trendingScore` for the trending list, cached for an hour. The cards read each model's `config.json` and no safetensors headers. `docs/trending.js` filters the list and builds the cards.
 
-`docs/hf.js` is the only module that talks to the network and validates what comes back. `docs/arch.js` turns config and tensors into an architecture model, `docs/layout.js` turns it into a description of the diagram (with `docs/effects.js` applying each mechanism), and `docs/diagram.js` renders that to SVG. Both are pure functions. `docs/scene.js` maps a step to what the diagram lights up, and `docs/stage.js` draws that step-through picture for the page. The downloads always use the static diagram from `docs/diagram.js`.
+`docs/hf.js` is the only module that talks to the network and validates what comes back. `docs/arch.js` turns config and tensors into an architecture model, `docs/layout.js` turns it into a description of the diagram (with `docs/mechanisms.js` detecting each mechanism, `docs/effects.js` applying it and `docs/insets.js` drawing its inset), and `docs/diagram.js` renders that to SVG. Both are pure functions. `docs/scene.js` maps a step to what the diagram lights up, and `docs/stage.js` draws that step-through picture for the page. The downloads always use the static diagram from `docs/diagram.js`.
 
 ## Run locally
 
