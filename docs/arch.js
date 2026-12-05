@@ -23,6 +23,23 @@ export function short(n) {
   return n >= 1e6 ? `${Math.round(n / 1e6)}M` : `${Math.round(n / 1e3)}k`;
 }
 
+export const trim = (n) => +n.toFixed(2);
+const KIB = 1024;
+
+/** B below 1 KiB, then KiB, MiB, GiB (binary), two decimals at most. */
+export function fmtBytes(n) {
+  if (n < KIB) return `${n} B`;
+  if (n < KIB ** 2) return `${trim(n / KIB)} KiB`;
+  return n < KIB ** 3 ? `${trim(n / KIB ** 2)} MiB` : `${trim(n / KIB ** 3)} GiB`;
+}
+
+/** FLOP below 1e3, then KFLOP, MFLOP, GFLOP (decimal), two decimals at most. */
+export function fmtFlops(n) {
+  if (n < 1e3) return `${n} FLOP`;
+  if (n < 1e6) return `${trim(n / 1e3)} KFLOP`;
+  return n < 1e9 ? `${trim(n / 1e6)} MFLOP` : `${trim(n / 1e9)} GFLOP`;
+}
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const ratio = (a, b) => +(a / b).toFixed(2);
 

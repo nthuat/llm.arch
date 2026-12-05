@@ -1,0 +1,220 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { buildArch, fmtBytes, fmtFlops } from "./arch.js";
+import { modelTotals, stepsFor } from "./steps.js";
+
+const BASE = {
+  vocab_size: 100, hidden_size: 64, num_hidden_layers: 2, num_attention_heads: 4, num_key_value_heads: 2,
+  head_dim: 16, intermediate_size: 128, max_position_embeddings: 1000,
+};
+
+const model = (config, shapes) => {
+  const source = {
+    repo: "org/Model", baseOf: null, config, rawConfig: config,
+    tensors: new Map(Object.entries(shapes).map(([name, shape]) => [name, { dtype: "BF16", shape }])),
+  };
+  return { arch: buildArch(source), config };
+};
+
+const denseLayer = (i, { qOut = 64 } = {}) => ({
+  [`model.layers.${i}.input_layernorm.weight`]: [64],
+  [`model.layers.${i}.self_attn.q_proj.weight`]: [qOut, 64],
+  [`model.layers.${i}.self_attn.k_proj.weight`]: [32, 64],
+  [`model.layers.${i}.self_attn.v_proj.weight`]: [32, 64],
+  [`model.layers.${i}.self_attn.o_proj.weight`]: [64, qOut],
+  [`model.layers.${i}.post_attention_layernorm.weight`]: [64],
+  [`model.layers.${i}.mlp.gate_proj.weight`]: [128, 64],
+  [`model.layers.${i}.mlp.up_proj.weight`]: [128, 64],
+  [`model.layers.${i}.mlp.down_proj.weight`]: [64, 128],
+});
+
+const GLOBALS = { "model.embed_tokens.weight": [100, 64], "model.norm.weight": [64], "lm_head.weight": [100, 64] };
+const dense = (config = BASE, qOut1 = 64) => model(config, { ...GLOBALS, ...denseLayer(0), ...denseLayer(1, { qOut: qOut1 }) });
+
+const byId = (steps, id) => steps.find((s) => s.id === id);
+const ids = (steps) => steps.map((s) => s.id);
+const journey = ({ arch, config }, layer, position = 10) => stepsFor(arch, config, layer, { position });
+
+describe("dense GQA layer", () => {
+  const steps = journey(dense(), 0);
+  it("walks embed, the layer, final norm and the head in order", () => {
+    assert.deepEqual(ids(steps), ["embed", "norm1", "qkv", "rope", "kv_write", "attend", "o_proj", "residual1", "norm2", "ffn", "residual2", "final_norm", "lm_head"]);
+    assert.ok(steps.every((s) => ["embed", "norm1", "attn", "norm2", "ffn", "final_norm", "head"].includes(s.part)));
+  });
+  it("shows the real projection shapes and counts 2 FLOPs per weight", () => {
+    const qkv = byId(steps, "qkv");
+    assert.deepEqual(qkv.ops[0], { label: "q_proj", from: "x [64]", to: "q [64] = 4 heads × 16" });
+    assert.equal(qkv.ops[1].to, "k [32] = 2 heads × 16");
+    assert.equal(qkv.flops, 2 * (64 * 64 + 2 * 32 * 64));
+    assert.equal(qkv.bytesRead, qkv.flops);
+    assert.equal(byId(steps, "ffn").flops, 2 * 3 * 64 * 128);
+    assert.equal(byId(steps, "o_proj").flops, 2 * 64 * 64);
+  });
+  it("prices attention by position and appends one K and V per token", () => {
+    const attend = byId(steps, "attend");
+    assert.equal(attend.flops, 4 * 4 * 16 * 10);
+    assert.equal(attend.bytesRead, 2 * 2 * 16 * 10 * 2);
+    assert.equal(byId(steps, "kv_write").kvBytes, 2 * 2 * 16 * 2);
+  });
+  it("embed reads one row and does no arithmetic, the head multiplies the full matrix", () => {
+    assert.deepEqual([byId(steps, "embed").flops, byId(steps, "embed").bytesRead], [0, 64 * 2]);
+    assert.deepEqual([byId(steps, "lm_head").flops, byId(steps, "lm_head").bytesRead], [2 * 64 * 100, 64 * 100 * 2]);
+  });
+  it("rejects a position that is not a positive whole number", () => {
+    for (const bad of [0, -3, 1.5, NaN]) assert.throws(() => journey(dense(), 0, bad), RangeError);
+  });
+});
+
+describe("per-layer head counts", () => {
+  it("reads Q heads from each layer's q_proj, not the config", () => {
+    const m = dense(BASE, 128);
+    assert.equal(byId(journey(m, 0), "qkv").ops[0].to, "q [64] = 4 heads × 16");
+    const wide = journey(m, 1);
+    assert.equal(byId(wide, "qkv").ops[0].to, "q [128] = 8 heads × 16");
+    assert.equal(byId(wide, "attend").flops, 4 * 8 * 16 * 10);
+  });
+});
+
+describe("MoE layer", () => {
+  const config = { ...BASE, num_experts: 4, experts_top_k: 2, moe_intermediate_size: 8, shared_expert_intermediate_size: 8 };
+  const moeShapes = (i) => ({
+    ...denseLayer(i),
+    [`model.layers.${i}.mlp.gate_proj.weight`]: undefined,
+    [`model.layers.${i}.mlp.experts.gate_up_proj`]: [4, 16, 64],
+    [`model.layers.${i}.mlp.experts.down_proj`]: [4, 64, 8],
+    [`model.layers.${i}.mlp.gate.weight`]: [4, 64],
+    [`model.layers.${i}.mlp.shared_expert.gate_proj.weight`]: [8, 64],
+    [`model.layers.${i}.mlp.shared_expert.up_proj.weight`]: [8, 64],
+    [`model.layers.${i}.mlp.shared_expert.down_proj.weight`]: [64, 8],
+  });
+  const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v));
+  const steps = journey(model(config, { ...GLOBALS, ...clean(moeShapes(0)), ...clean(moeShapes(1)) }), 0);
+
+  it("swaps the dense FFN step for a router and the selected experts", () => {
+    assert.deepEqual(ids(steps).slice(8, 12), ["norm2", "router", "experts", "residual2"]);
+  });
+  it("reads only topK of the routed experts plus the shared expert and the router", () => {
+    const routedAll = 4 * 16 * 64 + 4 * 64 * 8;
+    const shared = 3 * 8 * 64;
+    assert.equal(byId(steps, "experts").bytesRead, (routedAll / 2 + shared) * 2);
+    assert.equal(byId(steps, "experts").flops, 2 * (routedAll / 2 + shared));
+    assert.equal(byId(steps, "router").bytesRead, 4 * 64 * 2);
+    assert.ok(byId(steps, "experts").bytesRead < (routedAll + shared) * 2);
+  });
+});
+
+describe("sliding window", () => {
+  const config = { ...BASE, layer_types: ["sliding_attention", "full_attention"], sliding_window: 4 };
+  const m = dense(config);
+  it("caps the scanned length at the window on sliding layers only", () => {
+    assert.equal(byId(journey(m, 0, 10), "attend").flops, 4 * 4 * 16 * 4);
+    assert.equal(byId(journey(m, 1, 10), "attend").flops, 4 * 4 * 16 * 10);
+    assert.equal(byId(journey(m, 0, 3), "attend").flops, 4 * 4 * 16 * 3);
+  });
+  it("still appends KV on a sliding layer and says the window evicts old entries", () => {
+    const write = byId(journey(m, 0), "kv_write");
+    assert.equal(write.kvBytes, 128);
+    assert.match(write.note, /4-token window/);
+  });
+  it("caps kvAtPosition per layer while kvPerToken stays uncapped", () => {
+    const totals = modelTotals(m.arch, m.config, { position: 10 });
+    assert.equal(totals.kvPerToken, 2 * 128);
+    assert.equal(totals.kvAtPosition, 128 * 4 + 128 * 10);
+  });
+});
+
+describe("linear attention layer", () => {
+  const config = { ...BASE, layer_types: ["linear_attention", "full_attention"] };
+  const shapes = {
+    ...GLOBALS, ...denseLayer(1),
+    "model.layers.0.input_layernorm.weight": [64],
+    "model.layers.0.linear_attn.in_proj_qkv.weight": [96, 64],
+    "model.layers.0.linear_attn.out_proj.weight": [64, 64],
+    "model.layers.0.post_attention_layernorm.weight": [64],
+    "model.layers.0.mlp.gate_proj.weight": [128, 64],
+  };
+  const m = model(config, shapes);
+  const steps = journey(m, 0);
+  it("has no cache steps and appends 0 KV bytes", () => {
+    assert.ok(!ids(steps).includes("kv_write") && !ids(steps).includes("attend"));
+    assert.equal(steps.reduce((s, x) => s + x.kvBytes, 0), 0);
+  });
+  it("labels the state update as an estimate and the note says the state is fixed-size", () => {
+    const state = byId(steps, "state");
+    assert.equal(state.approx, true);
+    assert.match(state.note, /fixed/);
+  });
+  it("only the full-attention layer adds to the model's KV per token", () => {
+    assert.equal(modelTotals(m.arch, m.config).kvPerToken, 128);
+  });
+});
+
+describe("MLA layer", () => {
+  const config = { ...BASE, kv_lora_rank: 8, qk_rope_head_dim: 4 };
+  const m = model(config, {
+    ...GLOBALS, ...denseLayer(0), ...denseLayer(1),
+    "model.layers.0.self_attn.q_a_proj.weight": [8, 64],
+  });
+  const steps = journey(m, 0);
+  it("caches kv_lora_rank + rope dim per token and marks the attend step approximate", () => {
+    assert.equal(byId(steps, "kv_write").kvBytes, (8 + 4) * 2);
+    assert.equal(byId(steps, "attend").approx, true);
+    assert.equal(byId(steps, "attend").bytesRead, 10 * (8 + 4) * 2);
+  });
+  it("totals use the latent cache for every layer", () => {
+    assert.equal(modelTotals(m.arch, m.config).kvPerToken, 2 * 24);
+  });
+});
+
+describe("rotary embeddings", () => {
+  it("skips the RoPE step for NoPE", () => {
+    assert.ok(!ids(journey(dense({ ...BASE, use_rope: false }), 0)).includes("rope"));
+  });
+  it("mentions partial rotary and counts only the rotated slice", () => {
+    const rope = byId(journey(dense({ ...BASE, rope_parameters: { partial_rotary_factor: 0.5 } }), 0), "rope");
+    assert.match(rope.note, /8 of 16/);
+    assert.equal(rope.flops, 3 * (4 + 2) * 8);
+  });
+});
+
+describe("modelTotals", () => {
+  it("reproduces 192 KiB of KV per token for 48 layers, 8 KV heads and head dim 128", () => {
+    const config = { ...BASE, num_hidden_layers: 48, num_attention_heads: 48, num_key_value_heads: 8, head_dim: 128, hidden_size: 3072 };
+    const totals = modelTotals(buildArch({ repo: "org/M", baseOf: null, config, rawConfig: config, tensors: new Map() }), config);
+    assert.equal(totals.kvPerToken, 196608);
+    assert.equal(fmtBytes(totals.kvPerToken), "192 KiB");
+  });
+  it("sums every layer plus the embedding and head", () => {
+    const m = dense();
+    const [a, b] = [0, 1].map((i) => journey(m, i));
+    const flops = (steps) => steps.reduce((s, x) => s + x.flops, 0);
+    const edge = flops([a[0], a.at(-2), a.at(-1)]);
+    assert.equal(modelTotals(m.arch, m.config, { position: 10 }).flopsPerToken, flops(a) + flops(b) - edge);
+  });
+  it("counts a looped model's layers once per loop", () => {
+    const once = dense();
+    const twice = dense({ ...BASE, num_loops: 2 });
+    assert.equal(modelTotals(twice.arch, twice.config).kvPerToken, 2 * modelTotals(once.arch, once.config).kvPerToken);
+  });
+  it("grows the weight and cache traffic with position", () => {
+    const m = dense();
+    const at = (position) => modelTotals(m.arch, m.config, { position });
+    assert.ok(at(1000).bytesPerToken > at(10).bytesPerToken);
+    assert.equal(at(1000).kvAtPosition, 100 * at(10).kvAtPosition);
+  });
+});
+
+describe("formatters", () => {
+  it("picks B, KiB, MiB or GiB and drops trailing zeros", () => {
+    assert.equal(fmtBytes(1023), "1023 B");
+    assert.equal(fmtBytes(196608), "192 KiB");
+    assert.equal(fmtBytes(1.5 * 1024 ** 2), "1.5 MiB");
+    assert.equal(fmtBytes(2 * 1024 ** 3), "2 GiB");
+  });
+  it("picks FLOP, KFLOP, MFLOP or GFLOP", () => {
+    assert.equal(fmtFlops(999), "999 FLOP");
+    assert.equal(fmtFlops(15360), "15.36 KFLOP");
+    assert.equal(fmtFlops(69.65e6), "69.65 MFLOP");
+    assert.equal(fmtFlops(18.17e9), "18.17 GFLOP");
+  });
+});
