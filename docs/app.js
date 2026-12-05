@@ -23,7 +23,7 @@ const FIRST_LAYER_STEP = 1; // step 0 is the embedding lookup, before the layer
 
 const $ = (id) => document.getElementById(id);
 const el = {
-  form: $("form"), input: $("model-input"), chips: $("chips"), progress: $("progress"), error: $("error"),
+  form: $("form"), input: $("model-input"), draw: $("draw"), chips: $("chips"), progress: $("progress"), error: $("error"),
   notes: $("notes"), main: $("main"), title: $("title-input"), strip: $("strip"), legend: $("legend"),
   designs: $("designs"), ruler: $("ruler"), preview: $("preview"),
   diagram: $("diagram"), panel: $("panel"), share: $("share-url"), modes: document.querySelectorAll("[data-mode]"),
@@ -277,9 +277,15 @@ function friendly(error) {
   return `Something went wrong while reading this model: ${error.message}`;
 }
 
+/** The draw button is the call to action until its model is on screen; then it steps back until the input names another. */
+function syncDraw() {
+  el.draw.classList.toggle("quiet", Boolean(session) && el.input.value.trim() === state.model);
+}
+
 async function load(input, view) {
   const id = ++loadId;
   document.body.dataset.ready = "0";
+  el.draw.disabled = true;
   clearMessages();
   el.input.value = input;
   try {
@@ -306,7 +312,11 @@ async function load(input, view) {
     showMessage(el.progress, "");
     showMessage(el.error, friendly(error));
   } finally {
-    if (id === loadId) document.body.dataset.ready = "1";
+    if (id === loadId) {
+      document.body.dataset.ready = "1";
+      el.draw.disabled = false;
+      syncDraw();
+    }
   }
 }
 
@@ -332,6 +342,7 @@ function moveLayer(delta, container) {
 }
 
 function wireEvents() {
+  el.input.addEventListener("input", syncDraw);
   el.form.addEventListener("submit", (e) => {
     e.preventDefault();
     load(el.input.value, { layer: 0, part: null, title: "" });
