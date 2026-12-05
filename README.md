@@ -37,6 +37,8 @@ Tests (Node 22, no dependencies):
 cd docs && npm test
 ```
 
+`fixtures/arch-cases.json` holds config and tensor cases that the JS tests and the Python self-check both run, so the two readers stay in agreement. Run the Python self-check with `python3 arch_svg.py` (needs `huggingface_hub`).
+
 ## Command-line tools
 
 Two Python scripts do the same reading from a terminal. They need `huggingface_hub`.
@@ -48,7 +50,7 @@ python3 arch_svg.py poolside/Laguna-S-2.1 --title "Laguna S 2.1 (118B-A8B)"   # 
 
 ## Limits
 
-- Step-through counts bf16 weights (2 bytes per parameter), one token at batch size 1, and leaves out sparse-attention indexer keys and activation traffic.
+- Step-through reads weight bytes from each tensor's stored dtype, so an FP8 or 4-bit checkpoint reads fewer bytes than bf16. Packed 4- and 8-bit formats (AWQ, GPTQ, compressed-tensors, bitsandbytes, MXFP4) count unpacked parameters, and their scales and zero points count as bytes read but not as parameters. The KV cache is assumed bf16. Step-through models one token at batch size 1 and leaves out sparse-attention indexer keys and activation traffic.
 - Gated models cannot be read yet, because the page has no access-token input.
 - Only the `main` revision is read.
 - The diagram draws a standard pre-norm decoder block. Hyper-connections, n-gram embeddings, differential attention and sparse-attention indexers show up in the tensor tables but are not drawn.

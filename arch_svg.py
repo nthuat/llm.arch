@@ -10,6 +10,7 @@ import json
 import re
 import sys
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from html import escape
 from math import gcd
@@ -25,6 +26,7 @@ from inspect_arch import (
     human,
     load_json,
     param_breakdown,
+    quant_of,
     resolve_repo,
     tensor_shapes,
 )
@@ -44,6 +46,7 @@ CX = 270  # tâm cột model
 RES_X = CX + 90  # đường residual
 PANEL_X = 650
 MAX_ROWS = 8
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "arch-cases.json"
 # Tâm (trục y) từng khối, từ trên xuống.
 Y = {
     "out": 95, "linear": 150, "final": 200, "block_top": 240, "add2": 275, "ffn": 345,
@@ -81,7 +84,9 @@ class Arch:
     layers: int
     heads: int
     kv_heads: int
-    head_dim: int
+    head_dim: int  # MLA: q/k head dim = nope + rope
+    v_head_dim: int
+    kv_latent: int | None  # MLA kv_lora_rank
     context: int | None
     ffn_dim: int | None
     act: str
@@ -98,13 +103,51 @@ class Arch:
 
 
 def layer_types_of(cfg: dict) -> tuple[str, ...]:
+    """Đúng num_hidden_layers phần tử, cùng luật với layerTypesOf trong docs/arch.js."""
+    n = cfg["num_hidden_layers"]
     if isinstance(cfg.get("layer_types"), list):
-        return tuple(cfg["layer_types"])
+        padded = cfg["layer_types"][:n] + [None] * (n - len(cfg["layer_types"]))
+        return tuple("full_attention" if t is None else str(t) for t in padded)
     if isinstance(cfg.get("gqa_layers"), list):  # Solar Open2: layer còn lại là linear attention
         full = set(cfg["gqa_layers"])
-        n = cfg["num_hidden_layers"]
         return tuple("full_attention" if i in full else "linear_attention" for i in range(n))
-    return ()
+    interval = cfg.get("full_attention_interval")
+    if positive_int(interval):  # Qwen3-Next: mỗi layer thứ n là full, đếm từ 1, còn lại linear
+        return tuple("full_attention" if (i + 1) % interval == 0 else "linear_attention" for i in range(n))
+    is_full = global_layer_rule(cfg)
+    return tuple("full_attention" if is_full(i) else "sliding_attention" for i in range(n))
+
+
+def positive_int(v: object) -> bool:
+    return type(v) is int and v > 0
+
+
+def global_layer_rule(cfg: dict) -> Callable[[int], bool]:
+    """Config ghi luật trộn sliding/global thay vì list layer_types."""
+    every = cfg.get("global_attention_every_n_layers")
+    if positive_int(every):  # Ergo: mỗi layer thứ n là global, đếm từ 1
+        return lambda i: (i + 1) % every == 0
+    p = cfg.get("sliding_window_period")
+    interleaved = cfg.get("use_sliding_window") and cfg.get("sliding_window_pattern") == "interleave"
+    if interleaved and positive_int(p):  # Motif: layer ở bội số của period là global
+        return lambda i: i % p == 0
+    return lambda i: True
+
+
+def head_dims_of(cfg: dict, heads: int) -> tuple[int, int]:
+    """(q/k head dim, v head dim). MLA bỏ qua head_dim: transformers mới ghi rope dim vào đó."""
+    nope, rope = cfg.get("qk_nope_head_dim"), cfg.get("qk_rope_head_dim")
+    if cfg.get("kv_lora_rank") and type(nope) is int and type(rope) is int:
+        qk = nope + rope
+    else:
+        qk = cfg.get("head_dim") or cfg["hidden_size"] // heads
+    return qk, cfg.get("v_head_dim") or qk
+
+
+def sliding_window_of(cfg: dict) -> int | None:
+    if cfg.get("use_sliding_window") is False:
+        return None
+    return next((cfg[k] for k in ("sliding_window", "local_attention_window") if cfg.get(k) is not None), None)
 
 
 def moe_of(cfg: dict) -> Moe | None:
@@ -141,14 +184,15 @@ def pos_of(cfg: dict) -> str:
 def build_arch(cfg: dict, title: str, total: str | None = None, active: str | None = None) -> Arch:
     heads = cfg["num_attention_heads"]
     kv = cfg.get("num_key_value_heads") or heads
-    window = cfg.get("sliding_window") if cfg.get("use_sliding_window", True) else None
+    head_dim, v_head_dim = head_dims_of(cfg, heads)
     return Arch(
         title=title, total=total, active=active,
         vocab=cfg["vocab_size"], hidden=cfg["hidden_size"], layers=cfg["num_hidden_layers"],
-        heads=heads, kv_heads=kv, head_dim=cfg.get("head_dim") or cfg["hidden_size"] // heads,
+        heads=heads, kv_heads=kv, head_dim=head_dim, v_head_dim=v_head_dim,
+        kv_latent=cfg.get("kv_lora_rank") or None,
         context=cfg.get("max_position_embeddings"), ffn_dim=cfg.get("intermediate_size"),
         act=str(cfg.get("hidden_act", "silu")), attn=attn_kind(cfg, heads, kv), pos=pos_of(cfg),
-        layer_types=layer_types_of(cfg), sliding_window=window, moe=moe_of(cfg),
+        layer_types=layer_types_of(cfg), sliding_window=sliding_window_of(cfg), moe=moe_of(cfg),
         dense_first=dense_first_of(cfg), loops=cfg.get("num_loops") or 1,
     )
 
@@ -287,8 +331,13 @@ def model_column(a: Arch, dark: str) -> str:
 
 def callouts(a: Arch, dark: str) -> str:
     c, y, x = CX, Y, CX + 160
-    heads = [f"[{a.heads}] Q heads, [{a.kv_heads}] KV heads", f"head dim [{a.head_dim}]"]
-    if a.sliding_window and (not a.layer_types or "sliding_attention" in a.layer_types):
+    if a.attn == "MLA":
+        heads = [f"[{a.heads}] heads, KV latent [{a.kv_latent}]",
+                 f"q/k head dim [{a.head_dim}], v [{a.v_head_dim}]"]
+    else:
+        heads = [f"[{a.heads}] Q heads, [{a.kv_heads}] KV heads", f"head dim [{a.head_dim}]"]
+    kinds = set(a.layer_types)
+    if a.sliding_window and ("sliding_attention" in kinds or len(kinds) == 1):
         heads.append(f"sliding window [{a.sliding_window}]")
     parts = [
         dotted(c + 65, y["linear"], x - 5, y["linear"] - 20),
@@ -423,7 +472,7 @@ def load_arch(src: str, title: str | None) -> Arch:
     repo, _ = resolve_repo(src)
     cfg = load_json(repo, "config.json")
     text_cfg = cfg.get("text_config") or cfg
-    parts, active = param_breakdown(tensor_shapes(repo), text_cfg)
+    parts, active = param_breakdown(tensor_shapes(repo), text_cfg, quant_of(cfg))
     return build_arch(text_cfg, title or src.split("/")[-1], human(sum(parts.values())), human(active))
 
 
@@ -445,7 +494,28 @@ def self_check() -> None:
     solar = layer_types_of({"num_hidden_layers": 8, "gqa_layers": [0, 4]})
     assert solar.count("linear_attention") == 6 and period(solar) == 4
     assert attn_kind({"kv_lora_rank": 512}, 80, 16) == "MLA" and short(262144) == "262k"
+    fixture_check()
     print("self-check ok. Usage: python arch_svg.py <repo_id | config.json> [-o out.svg]")
+
+
+def fixture_check() -> None:
+    """fixtures/arch-cases.json: docs/arch.test.js chạy cùng các case này, lệch là fail."""
+    fixture = json.loads(FIXTURE.read_text())
+    failures = []
+    for case in fixture["cases"]:
+        cfg = {**fixture["base"], **case["config"]}
+        a = build_arch(cfg, case["name"])
+        parts, active = param_breakdown(case.get("tensors", {}), cfg, quant_of(cfg))
+        got = {
+            "layerTypes": list(a.layer_types), "attn": a.attn, "headDim": a.head_dim,
+            "vHeadDim": a.v_head_dim, "kvLatent": a.kv_latent, "params": parts, "activeCore": active,
+        }
+        failures += [
+            f"{case['name']}: {key} = {got[key]!r}, want {want!r}"
+            for key, want in case["expect"].items() if got[key] != want
+        ]
+    if failures:
+        sys.exit("fixture mismatch:\n  " + "\n  ".join(failures))
 
 
 def main() -> None:

@@ -149,10 +149,12 @@ export const PARTS = {
     label: "Linear output layer", scope: "global", bucket: "embedding",
     match: /(^|\.)(lm_head|output|score)\.(weight|bias)/, configKeys: /vocab|tie_word|logit|lm_head/,
     explain: (arch) => {
-      const tied = totalParams(arch) > 0 && arch.globals.head.length === 0
-        ? " This checkpoint has no separate output matrix, so the head reuses the embedding table (tied weights)."
-        : "";
-      return `Projects each ${fmtInt(arch.dims.hidden)}-dimensional hidden vector to ${fmtInt(arch.dims.vocab)} logits, one per vocabulary token.${tied}`;
+      const why = arch.globals.head.length > 0
+        ? " The config ties it to the embedding table, so the stored copy is not counted again."
+        : totalParams(arch) > 0
+          ? " This checkpoint has no separate output matrix, so the head reuses the embedding table (tied weights)."
+          : " The config ties it to the embedding table.";
+      return `Projects each ${fmtInt(arch.dims.hidden)}-dimensional hidden vector to ${fmtInt(arch.dims.vocab)} logits, one per vocabulary token.${arch.tiedEmbeddings ? why : ""}`;
     },
   },
   other: {
@@ -185,40 +187,77 @@ export const collapse = (name) => name.replace(/(?<=[._])\d+(?=\.)/g, "N");
 
 const prod = (shape) => shape.reduce((a, b) => a * b, 1);
 
+// ---------- dtypes and quantization ----------
+
+const DTYPE_BITS = {
+  BOOL: 8, U8: 8, I8: 8, F8_E4M3: 8, F8_E5M2: 8, F8_E8M0: 8,
+  I16: 16, U16: 16, F16: 16, BF16: 16, I32: 32, U32: 32, F32: 32, I64: 64, U64: 64, F64: 64,
+};
+const bitsOf = (dtype) => DTYPE_BITS[dtype] ?? 16;
+/** Bytes per parameter for config-only estimates (bf16). */
+export const DEFAULT_BYTES = 2;
+// Scales, zero points, group indices and bitsandbytes quant state: read with the weights, but not parameters.
+const QUANT_META_RE = /(^|[._])(qzeros|scales|g_idx|zero_point|weight_scale(_inv|_2)?|input_scale|weight_shape|(nested_)?absmax|(nested_)?quant_map|SCB)$|\.quant_state\./;
+
+/** The checkpoint's quantization, from quantization_config at the top level or in text_config. */
+export function quantOf(rawConfig) {
+  const q = rawConfig.quantization_config ?? rawConfig.text_config?.quantization_config;
+  if (!q) return null;
+  const method = String(q.quant_method ?? "unknown");
+  const groupBits = Object.values(q.config_groups ?? {}).map((g) => g?.weights?.num_bits).find(Number.isInteger);
+  const fallback = q.load_in_8bit || /fp8/i.test(method) ? 8 : 4; // MXFP4, NVFP4 and bitsandbytes 4-bit
+  return { method, bits: q.bits ?? groupBits ?? fallback };
+}
+
+/** Stored bytes, and parameters counted as unpacked values: packed integer tensors hold several per element. */
+function tensorSize(name, { dtype, shape }, quant) {
+  const elements = prod(shape);
+  const bits = bitsOf(dtype);
+  const bytes = (elements * bits) / 8;
+  if (!quant) return { params: elements, bytes, packed: false };
+  if (QUANT_META_RE.test(name)) return { params: 0, bytes, packed: false };
+  const packed = /^[IU]\d+$/.test(dtype) && bits > quant.bits;
+  return { params: packed ? (elements * bits) / quant.bits : elements, bytes, packed };
+}
+
 function groupTensors(entries) {
   const groups = new Map();
-  for (const [pattern, shape] of entries) {
-    const shapes = groups.get(pattern) ?? new Map();
-    const key = shape.join("x");
-    shapes.set(key, { shape, count: (shapes.get(key)?.count ?? 0) + 1 });
-    groups.set(pattern, shapes);
+  for (const [pattern, { dtype, shape }, size] of entries) {
+    const group = groups.get(pattern) ?? { pattern, shapes: new Map(), params: 0, bytes: 0, packed: false };
+    const key = `${dtype} ${shape.join("x")}`;
+    group.shapes.set(key, { shape, dtype, count: (group.shapes.get(key)?.count ?? 0) + 1 });
+    group.params += size.params;
+    group.bytes += size.bytes;
+    group.packed ||= size.packed;
+    groups.set(pattern, group);
   }
   return [...groups.keys()].sort().map((pattern) => {
-    const shapes = [...groups.get(pattern).values()].sort((a, b) => b.count - a.count);
-    return { pattern, shapes, params: shapes.reduce((s, x) => s + prod(x.shape) * x.count, 0) };
+    const group = groups.get(pattern);
+    return { ...group, shapes: [...group.shapes.values()].sort((a, b) => b.count - a.count) };
   });
 }
 
 const emptyBuckets = (ids) => Object.fromEntries(ids.map((id) => [id, []]));
 
-/** One pass over all tensors: classify, bucket, and count params. */
-function scanTensors(tensors, nLayers) {
+/** One pass over all tensors: classify, bucket, and count params. A tied head's stored copy counts 0 params. */
+function scanTensors(tensors, nLayers, quant, tiedHead) {
   const layers = Array.from({ length: nLayers }, () => ({ parts: emptyBuckets(LAYER_PARTS), moe: false }));
   const globals = emptyBuckets(GLOBAL_PARTS);
   const byPart = { core: 0, embedding: 0, mtp: 0, vision: 0 };
   let routed = 0;
-  for (const [name, { shape }] of tensors) {
+  for (const [name, tensor] of tensors) {
     const found = classify(name);
     const inLayer = found.layer !== null && found.layer < nLayers;
     const part = inLayer || found.layer === null ? found.part : "other";
-    const n = prod(shape);
-    byPart[PARTS[part].bucket] += n;
-    if (PARTS[part].bucket === "core" && name.includes(".experts.") && !name.includes("shared")) routed += n;
+    const stored = tensorSize(name, tensor, quant);
+    const size = tiedHead && part === "head" ? { ...stored, params: 0 } : stored;
+    byPart[PARTS[part].bucket] += size.params;
+    if (PARTS[part].bucket === "core" && name.includes(".experts.") && !name.includes("shared")) routed += size.params;
     if (inLayer) {
-      layers[found.layer].parts[part].push([collapse(name.replace(LAYER_PREFIX_RE, "")), shape]);
+      layers[found.layer].parts[part].push([collapse(name.replace(LAYER_PREFIX_RE, "")), tensor, size]);
       layers[found.layer].moe ||= MOE_EVIDENCE.test(name);
     } else {
-      globals[part].push([collapse(name), shape]);
+      globals[part].push([collapse(name), tensor, size]);
     }
   }
   return { layers, globals, byPart, routed };
@@ -234,10 +273,13 @@ const firstInt = (cfg, keys) => keys.map((k) => cfg[k]).find(Number.isInteger) ?
 
 function dimsOf(cfg) {
   const heads = cfg.num_attention_heads;
+  // MLA q/k heads are nope + rope wide; newer transformers write head_dim = qk_rope_head_dim into these configs.
+  const mla = cfg.kv_lora_rank && Number.isInteger(cfg.qk_nope_head_dim) && Number.isInteger(cfg.qk_rope_head_dim);
+  const headDim = mla ? cfg.qk_nope_head_dim + cfg.qk_rope_head_dim : cfg.head_dim || Math.floor(cfg.hidden_size / heads);
   return {
     vocab: cfg.vocab_size, hidden: cfg.hidden_size, layers: cfg.num_hidden_layers, heads,
     kvHeads: cfg.num_key_value_heads || heads,
-    headDim: cfg.head_dim || Math.floor(cfg.hidden_size / heads),
+    headDim, vHeadDim: cfg.v_head_dim || headDim, kvLatent: cfg.kv_lora_rank || null,
     context: cfg.max_position_embeddings ?? null,
     ffnDim: cfg.intermediate_size ?? null,
     act: String(cfg.hidden_act ?? "silu"),
@@ -249,6 +291,9 @@ function layerTypesOf(cfg, n) {
   if (Array.isArray(cfg.gqa_layers)) {
     const full = new Set(cfg.gqa_layers); // Solar Open2: the other layers are linear attention
     return Array.from({ length: n }, (_, i) => (full.has(i) ? "full_attention" : "linear_attention"));
+  }
+  if (positiveInt(cfg.full_attention_interval)) { // Qwen3-Next: every n-th layer, counting from 1, the rest linear
+    return Array.from({ length: n }, (_, i) => ((i + 1) % cfg.full_attention_interval === 0 ? "full_attention" : "linear_attention"));
   }
   const isFull = globalLayerRule(cfg);
   return Array.from({ length: n }, (_, i) => (isFull(i) ? "full_attention" : "sliding_attention"));
@@ -321,7 +366,11 @@ export function buildArch(source) {
   const cfg = source.config;
   const dims = dimsOf(cfg);
   const types = layerTypesOf(cfg, dims.layers);
-  const scan = scanTensors(source.tensors, dims.layers);
+  const quant = quantOf(source.rawConfig);
+  // Only an explicit true: many configs omit the key. Qwen2.5 AWQ ships an lm_head copy despite tying.
+  const tieFlag = cfg.tie_word_embeddings === true;
+  const tiedHead = tieFlag && [...source.tensors.keys()].some((name) => classify(name).part === "embed");
+  const scan = scanTensors(source.tensors, dims.layers, quant, tiedHead);
   const moe = moeOf(cfg);
   const hasTensors = source.tensors.size > 0;
   const denseFirst = denseFirstOf(cfg);
@@ -337,6 +386,8 @@ export function buildArch(source) {
     attn: attnKindOf(cfg, dims),
     pos: posOf(cfg),
     moe,
+    quant,
+    tiedEmbeddings: tieFlag || (scan.globals.head.length === 0 && scan.byPart.embedding > 0),
     slidingWindow: cfg.use_sliding_window === false ? null : cfg.sliding_window ?? cfg.local_attention_window ?? null,
     loops: cfg.num_loops || 1,
     params: { byPart: scan.byPart, activeCore: active },

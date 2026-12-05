@@ -150,7 +150,9 @@ function callouts(arch, layer, dark) {
   const { dims } = arch;
   const c = CX;
   const x = CX + 160;
-  const heads = [`[${dims.heads}] Q heads, [${dims.kvHeads}] KV heads`, `head dim [${dims.headDim}]`];
+  const heads = arch.attn === "MLA"
+    ? [`[${dims.heads}] heads, KV latent [${dims.kvLatent}]`, `q/k head dim [${dims.headDim}], v [${dims.vHeadDim}]`]
+    : [`[${dims.heads}] Q heads, [${dims.kvHeads}] KV heads`, `head dim [${dims.headDim}]`];
   const kinds = new Set(arch.layers.map((l) => l.attnType));
   if (arch.slidingWindow && (kinds.has("sliding_attention") || kinds.size === 1)) heads.push(`sliding window [${arch.slidingWindow}]`);
   const parts = [

@@ -47,7 +47,7 @@ function tensorSection(arch, layer, part, hasTensors) {
   if (!groups.length) return [h("h3", {}, "Tensors"), h("p", { class: "empty" }, `No tensors in ${where} match this block.`)];
   const rows = groups.map((g) => h("tr", {},
     h("td", {}, breakable(g.pattern)),
-    h("td", {}, g.shapes.map((s) => h("div", {}, `${shapeText(s.shape)} × ${s.count}`))),
+    h("td", {}, g.shapes.map((s) => h("div", {}, `${shapeText(s.shape)} ${s.dtype} × ${s.count}`))),
     h("td", { class: "num" }, fmtParams(g.params))));
   const sum = groups.reduce((a, g) => a + g.params, 0);
   return [
@@ -62,14 +62,20 @@ function totalsLine(arch) {
   if (!total) return "Parameter counts need safetensors headers, which this repo does not have.";
   const { byPart, activeCore } = arch.params;
   const detail = Object.entries(byPart).filter(([, n]) => n).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${fmtParams(n)}`).join(" + ");
-  return `Model: ${fmtParams(total)} params = ${detail}. Active per token (core only): ${fmtParams(activeCore)}.`;
+  const quant = arch.quant ? ` Weights are quantized (${arch.quant.method}, ${arch.quant.bits}-bit); packed tensors count their unpacked values.` : "";
+  return `Model: ${fmtParams(total)} params = ${detail}. Active per token (core only): ${fmtParams(activeCore)}.${quant}`;
+}
+
+function attentionRow({ attn, dims: d }) {
+  if (attn === "MLA") return `MLA, ${d.heads} heads, KV latent ${d.kvLatent}, q/k head dim ${d.headDim}, v head dim ${d.vHeadDim}`;
+  return `${attn}, ${d.heads} Q / ${d.kvHeads} KV heads, head dim ${d.headDim}`;
 }
 
 function overview(arch) {
   const d = arch.dims;
   const rows = [
     ["hidden size", fmtInt(d.hidden)], ["layers", `${d.layers}${arch.loops > 1 ? ` (looped ×${arch.loops})` : ""}`],
-    ["attention", `${arch.attn}, ${d.heads} Q / ${d.kvHeads} KV heads, head dim ${d.headDim}`], ["positions", arch.pos],
+    ["attention", attentionRow(arch)], ["positions", arch.pos],
     ["vocabulary", fmtInt(d.vocab)], ["context", d.context ? fmtInt(d.context) : "not in config"],
     ["feed-forward", arch.moe ? `MoE, ${arch.moe.topK} of ${arch.moe.experts} experts` : `dense, ${d.ffnDim ? fmtInt(d.ffnDim) : "?"}`],
   ];

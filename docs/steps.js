@@ -1,9 +1,9 @@
 // Pure domain: (Arch, config, layer, position) -> the journey of one token through the model. No DOM.
 // Flow registries pick the step builders per layer, so the UI never branches on attention or MLP kind.
-import { fmtBytes, fmtInt, normKind, trim } from "./arch.js";
+import { DEFAULT_BYTES, fmtBytes, fmtInt, normKind, trim } from "./arch.js";
 
 export const DEFAULT_POSITION = 4096;
-const BYTES = 2; // bf16
+const KV_BYTES = 2; // KV cache and recurrent state, assumed bf16 at runtime
 
 const vec = (name, n) => `${name} [${n}]`;
 const headsOf = (n, d) => `${n} head${n === 1 ? "" : "s"} × ${d}`;
@@ -18,15 +18,25 @@ const OUT_RE = /(^|[._])(o_proj|out_proj|wo)\./;
 const ROUTER_RE = /(router|(^|\.)gate\.(weight|bias)|expert_bias|e_score_correction|shared_expert_gate)/;
 const HC_RE = /(hyper_connection|mhc_)/;
 
-const sum = (groups) => groups.reduce((s, g) => s + g.params, 0);
+const sum = (groups, key = "params") => groups.reduce((s, g) => s + g[key], 0);
 const match = (groups, re) => groups.filter((g) => re.test(g.pattern));
-const firstShape = (groups, re) => match(groups, re)[0]?.shapes[0].shape ?? null;
+// Packed weights and quantization metadata (0 params) have storage shapes, not the layer's dims.
+const logical = (g) => !g.packed && g.params > 0;
+const firstShape = (groups, re) => match(groups, re).find(logical)?.shapes[0].shape ?? null;
 const positive = (n, fallback) => (Number.isInteger(n) && n > 0 ? n : fallback);
 
-/** Real tensors when present, else a config-derived estimate flagged as such. */
-const weights = (groups, fallback) => {
+/** Real tensors and their stored bytes when present, else a config-derived bf16 estimate flagged as such. */
+const weights = (groups, fallback = 0) => {
   const params = sum(groups);
-  return params ? { params, estimated: false } : { params: fallback ?? 0, estimated: true };
+  return params
+    ? { params, bytes: sum(groups, "bytes"), estimated: false }
+    : { params: fallback, bytes: fallback * DEFAULT_BYTES, estimated: true };
+};
+
+/** Stored bytes per parameter of a set of groups, for reading part of them. */
+const bytesPerParam = (groups) => {
+  const params = sum(groups);
+  return params ? sum(groups, "bytes") / params : DEFAULT_BYTES;
 };
 
 function splitFfn(groups) {
@@ -54,7 +64,7 @@ function softmaxDims(arch, config, attn) {
   const qHeads = q ? positive(q[0] / (d * (gated ? 2 : 1)), heads) : qkv ? positive(qkv[0] / d - 2 * kvHeads, heads) : heads;
   const kv = k ? positive(k[0] / d, kvHeads) : kvHeads;
   const rot = Math.round(d * (arch.pos === "Partial RoPE" ? rotaryFraction(config) : 1));
-  return { qHeads, kvHeads: kv, gated, rope: { q: qHeads, k: kv, dim: rot }, kvPerToken: 2 * kv * d * BYTES, kvShape: `k, v [${kv} × ${d}] each` };
+  return { qHeads, kvHeads: kv, gated, rope: { q: qHeads, k: kv, dim: rot }, kvPerToken: 2 * kv * d * KV_BYTES, kvShape: `k, v [${kv} × ${d}] each` };
 }
 
 function mlaDims(arch, config) {
@@ -62,7 +72,7 @@ function mlaDims(arch, config) {
   const rope = config.qk_rope_head_dim ?? 0;
   return {
     qHeads: arch.dims.heads, kvHeads: 1, rank, ropeDim: rope, gated: false, rope: { q: arch.dims.heads, k: 1, dim: rope },
-    kvPerToken: (rank + rope) * BYTES, kvShape: `c_kv [${rank}] + k_rope [${rope}]`,
+    kvPerToken: (rank + rope) * KV_BYTES, kvShape: `c_kv [${rank}] + k_rope [${rope}]`,
   };
 }
 
@@ -92,23 +102,23 @@ function layerCtx(arch, config, layer, t) {
 // ---------- step construction ----------
 
 const step = (fields) => ({ approx: false, kvBytes: 0, flops: 0, bytesRead: 0, ops: [], ...fields });
-const matmul = ({ params, estimated }) => ({ flops: 2 * params, bytesRead: params * BYTES, approx: estimated });
+const matmul = ({ params, bytes, estimated }) => ({ flops: 2 * params, bytesRead: bytes, approx: estimated });
 
 const normStep = (id, part, title, pick) => (ctx) => {
   const w = weights(pick(ctx), ctx.hidden);
   return step({
     id, part, title, ...matmul(w), approx: false,
     ops: [{ label: normKind(ctx.arch), from: vec("x", ctx.hidden), to: vec("x_norm", ctx.hidden) }],
-    note: `Reads ${fmtInt(w.params)} norm weights (${fmtBytes(w.params * BYTES)}) and rescales the vector. The arithmetic is negligible next to the matrix multiplies.`,
+    note: `Reads ${fmtInt(w.params)} norm weights (${fmtBytes(w.bytes)}) and rescales the vector. The arithmetic is negligible next to the matrix multiplies.`,
   });
 };
 
 function residualStep(id, part, title, hcGroups) {
   return (ctx) => {
-    const hc = sum(hcGroups(ctx));
-    const mixing = hc ? ` It also applies ${fmtInt(hc)} hyper-connection mixing weights (${fmtBytes(hc * BYTES)}).` : "";
+    const hc = weights(hcGroups(ctx));
+    const mixing = hc.params ? ` It also applies ${fmtInt(hc.params)} hyper-connection mixing weights (${fmtBytes(hc.bytes)}).` : "";
     return step({
-      id, part, title, flops: ctx.hidden + 2 * hc, bytesRead: hc * BYTES,
+      id, part, title, flops: ctx.hidden + 2 * hc.params, bytesRead: hc.bytes,
       ops: [{ label: "residual add", from: `${vec("x", ctx.hidden)} + ${vec("block out", ctx.hidden)}`, to: vec("x", ctx.hidden) }],
       note: `Adds the block output back onto the residual stream, ${fmtInt(ctx.hidden)} additions.${mixing}`,
     });
@@ -128,7 +138,7 @@ function qkvStep(ctx) {
   ];
   return step({
     id: "qkv", part: "attn", title: "Query, key and value projections", ops, ...matmul(w),
-    note: `Reads ${fmtBytes(w.params * BYTES)} of projection weights. ${qHeads} query heads share ${kvHeads} KV heads, so ${trim(qHeads / kvHeads)} queries read each cached key. At batch size 1 every weight byte feeds one multiply-add, so this step waits on memory, not compute.`,
+    note: `Reads ${fmtBytes(w.bytes)} of projection weights. ${qHeads} query heads share ${kvHeads} KV heads, so ${trim(qHeads / kvHeads)} queries read each cached key. At batch size 1 every weight byte feeds one multiply-add, so this step waits on memory, not compute.`,
   });
 }
 
@@ -139,7 +149,7 @@ const MLA_OPS = [
 
 function mlaOps(ctx) {
   const ops = MLA_OPS.flatMap(([re, from, to]) => {
-    const g = match(ctx.attnIn, re).find((x) => x.shapes[0].shape.length === 2);
+    const g = match(ctx.attnIn, re).find((x) => logical(x) && x.shapes[0].shape.length === 2);
     const [out, inn] = g?.shapes[0].shape ?? [];
     const label = g?.pattern.replace(/\.weight$/, "").split(".").pop();
     return g ? [{ label, from: vec(from, inn), to: vec(to, out) }] : [];
@@ -151,18 +161,18 @@ function mlaProjStep(ctx) {
   const w = weights(ctx.attnIn, 0);
   return step({
     id: "qkv", part: "attn", title: "Latent query and key/value projections", ops: mlaOps(ctx), ...matmul(w),
-    note: `Reads ${fmtBytes(w.params * BYTES)} of weights. Keys and values are compressed into a ${ctx.rank}-dimensional latent per token, which is all the cache stores.`,
+    note: `Reads ${fmtBytes(w.bytes)} of weights. Keys and values are compressed into a ${ctx.rank}-dimensional latent per token, which is all the cache stores.`,
   });
 }
 
 function linearProjStep(ctx) {
   const w = weights(ctx.attnIn, 0);
-  const proj = ctx.attnIn.filter((g) => g.shapes[0].shape.length === 2 && g.shapes[0].shape[1] === ctx.hidden);
+  const proj = ctx.attnIn.filter((g) => logical(g) && g.shapes[0].shape.length === 2 && g.shapes[0].shape[1] === ctx.hidden);
   const ops = proj.map((g) => ({ label: g.pattern.replace(/\.weight$/, "").split(".").pop(), from: vec("x", ctx.hidden), to: `[${g.shapes[0].shape[0]}]` }));
   return step({
     id: "lin_proj", part: "attn", title: "Linear attention input projections",
     ops: ops.length ? ops : [{ label: "in_proj", from: vec("x", ctx.hidden), to: "q, k, v and gates" }], ...matmul(w),
-    note: `Reads ${fmtBytes(w.params * BYTES)} of weights, including the short convolution that mixes the last few tokens.`,
+    note: `Reads ${fmtBytes(w.bytes)} of weights, including the short convolution that mixes the last few tokens.`,
   });
 }
 
@@ -173,9 +183,9 @@ function stateStep(ctx) {
   const vd = config.linear_value_head_dim ?? arch.dims.headDim;
   const elems = heads * kd * vd;
   return step({
-    id: "state", part: "attn", title: "Recurrent state update", approx: true, flops: 4 * elems, bytesRead: elems * BYTES,
+    id: "state", part: "attn", title: "Recurrent state update", approx: true, flops: 4 * elems, bytesRead: elems * KV_BYTES,
     ops: [{ label: "state", from: `S [${heads} × ${kd} × ${vd}] + k, v, q`, to: `S' [${heads} × ${kd} × ${vd}], o [${heads * vd}]` }],
-    note: `Keeps a fixed ${fmtBytes(elems * BYTES)} state per layer at 2 bytes per value, read and rewritten every token. It does not grow with position, so this layer appends nothing to the KV cache. FLOPs are an estimate.`,
+    note: `Keeps a fixed ${fmtBytes(elems * KV_BYTES)} state per layer at 2 bytes per value, read and rewritten every token. It does not grow with position, so this layer appends nothing to the KV cache. FLOPs are an estimate.`,
   });
 }
 
@@ -197,13 +207,13 @@ function kvWriteStep(ctx) {
   return step({
     id: "kv_write", part: "attn", title: "Append to the KV cache", kvBytes: per,
     ops: [{ label: "append", from: ctx.kvShape, to: `cache += ${fmtBytes(per)}` }],
-    note: `Adds ${fmtInt(per / BYTES)} values (${fmtBytes(per)}) for this token to this layer's cache.${evicted}${indexer}`,
+    note: `Adds ${fmtInt(per / KV_BYTES)} values (${fmtBytes(per)}) for this token to this layer's cache.${evicted}${indexer}`,
   });
 }
 
 function attendStep(ctx) {
   const { qHeads, kvHeads, headDim: d, len, t } = ctx;
-  const read = 2 * kvHeads * d * len * BYTES;
+  const read = 2 * kvHeads * d * len * KV_BYTES;
   const capped = len < t ? ` The window caps the scan at ${fmtInt(len)} of ${fmtInt(t)} positions.` : "";
   return step({
     id: "attend", part: "attn", title: "Attention over the KV cache", flops: 4 * qHeads * d * len, bytesRead: read,
@@ -217,7 +227,7 @@ function attendStep(ctx) {
 
 function attendMlaStep(ctx) {
   const { qHeads, rank, ropeDim, len, t } = ctx;
-  const read = len * (rank + ropeDim) * BYTES;
+  const read = len * (rank + ropeDim) * KV_BYTES;
   return step({
     id: "attend", part: "attn", title: "Attention over the latent cache", approx: true,
     flops: 2 * qHeads * len * (2 * rank + ropeDim), bytesRead: read,
@@ -230,8 +240,8 @@ function attendMlaStep(ctx) {
 }
 
 function outProjStep(ctx) {
-  const { hidden: h, headDim: d, qHeads, attnOut } = ctx;
-  const width = ctx.flow === "linear" ? null : qHeads * d;
+  const { hidden: h, qHeads, attnOut } = ctx;
+  const width = ctx.flow === "linear" ? null : qHeads * ctx.arch.dims.vHeadDim;
   const w = weights(attnOut, width ? width * h : 0);
   const [, inn] = firstShape(attnOut, /./) ?? [];
   const from = vec("o", inn ?? width ?? h);
@@ -239,7 +249,7 @@ function outProjStep(ctx) {
   return step({
     id: "o_proj", part: "attn", title: "Output projection", ...matmul(w),
     ops: [...gate, { label: "o_proj", from, to: vec("x", h) }],
-    note: `Reads ${fmtBytes(w.params * BYTES)} to mix the heads back to the hidden size of ${fmtInt(h)}.`,
+    note: `Reads ${fmtBytes(w.bytes)} to mix the heads back to the hidden size of ${fmtInt(h)}.`,
   });
 }
 
@@ -264,7 +274,7 @@ function denseStep(ctx) {
       { label: `${actName(ctx.arch.dims.act)}(gate) × up`, from: `gate [${f}], up [${f}]`, to: vec("a", f) },
       { label: "down_proj", from: vec("a", f), to: vec("x", h) },
     ],
-    note: `Three ${fmtInt(h)} × ${fmtInt(f)} matrices, ${fmtBytes(w.params * BYTES)} read for one token. Every token uses all of it.`,
+    note: `Three ${fmtInt(h)} × ${fmtInt(f)} matrices, ${fmtBytes(w.bytes)} read for one token. Every token uses all of it.`,
   });
 }
 
@@ -278,7 +288,7 @@ function routerStep(ctx) {
       { label: "router", from: vec("x", ctx.hidden), to: `${E} expert scores` },
       { label: "top-k", from: `${E} scores`, to: `${m?.topK ?? "?"} experts + weights` },
     ],
-    note: `Scores every expert, then keeps the top ${m?.topK ?? "few"} for this token. The router reads ${fmtBytes(w.params * BYTES)}, small next to the experts it chooses between.`,
+    note: `Scores every expert, then keeps the top ${m?.topK ?? "few"} for this token. The router reads ${fmtBytes(w.bytes)}, small next to the experts it chooses between.`,
   });
 }
 
@@ -294,22 +304,21 @@ function expertsStep(ctx) {
   const h = ctx.hidden;
   const d = expertDim(ctx);
   const frac = m ? m.topK / m.experts : 1;
-  const fromTensors = sum(ctx.ffn.routed);
-  const routedAll = fromTensors || (m && d ? m.experts * 3 * h * d : 0);
-  const routed = Math.floor(routedAll * frac);
+  const all = weights(ctx.ffn.routed, m && d ? m.experts * 3 * h * d : 0);
+  const routed = { params: Math.floor(all.params * frac), bytes: Math.floor(all.bytes * frac) };
   const shared = weights(ctx.ffn.shared, m && d ? m.shared * 3 * h * d : 0);
-  const params = routed + shared.params;
-  const estimated = !fromTensors || shared.estimated || !m;
+  const params = routed.params + shared.params;
+  const estimated = all.estimated || shared.estimated || !m;
   const kind = m ? `${m.topK} of ${m.experts}` : "the selected";
   return step({
-    id: "experts", part: "ffn", title: "Selected experts and shared expert", flops: 2 * params, bytesRead: params * BYTES, approx: estimated,
+    id: "experts", part: "ffn", title: "Selected experts and shared expert", flops: 2 * params, bytesRead: routed.bytes + shared.bytes, approx: estimated,
     ops: [
       { label: "expert gate_proj, up_proj", from: vec("x", h), to: `gate, up [${d}] each, per expert` },
       { label: "expert down_proj", from: vec("a", d), to: vec("y", h) },
       { label: "combine", from: `${m?.topK ?? "k"} outputs [${h}]`, to: `${vec("x", h)}, weighted sum` },
       ...(m?.shared ? [{ label: "shared expert", from: vec("x", h), to: `${vec("s", h)}, added to the sum` }] : []),
     ],
-    note: `Reads ${kind} routed experts (${fmtBytes(routed * BYTES)}) plus ${fmtBytes(shared.params * BYTES)} for the shared expert. The layer holds ${fmtBytes(routedAll * BYTES)} of routed expert weights and this token touches ${percent(routed, routedAll || 1)} of them.`,
+    note: `Reads ${kind} routed experts (${fmtBytes(routed.bytes)}) plus ${fmtBytes(shared.bytes)} for the shared expert. The layer holds ${fmtBytes(all.bytes)} of routed expert weights and this token touches ${percent(routed.params, all.params || 1)} of them.`,
   });
 }
 
@@ -340,10 +349,12 @@ const globalCtx = (arch, config, t) => ({ arch, config, t, hidden: arch.dims.hid
 
 function embedStep({ arch, hidden: h }) {
   const { vocab } = arch.dims;
+  const per = bytesPerParam(arch.globals.embed);
+  const row = Math.round(h * per);
   return step({
-    id: "embed", part: "embed", title: "Token embedding lookup", bytesRead: h * BYTES,
+    id: "embed", part: "embed", title: "Token embedding lookup", bytesRead: row,
     ops: [{ label: "embed_tokens", from: "token id", to: vec("x", h) }],
-    note: `Reads one row of ${fmtInt(h)} values (${fmtBytes(h * BYTES)}) from a ${fmtInt(vocab)} × ${fmtInt(h)} table of ${fmtBytes(vocab * h * BYTES)}. It is a lookup with no arithmetic.`,
+    note: `Reads one row of ${fmtInt(h)} values (${fmtBytes(row)}) from a ${fmtInt(vocab)} × ${fmtInt(h)} table of ${fmtBytes(Math.round(vocab * h * per))}. It is a lookup with no arithmetic.`,
   });
 }
 
@@ -351,11 +362,12 @@ const finalNormStep = normStep("final_norm", "final_norm", "Final norm", (c) => 
 
 function headStep({ arch, hidden: h }) {
   const { vocab } = arch.dims;
-  const tied = arch.globals.head.length === 0 && arch.params.byPart.embedding > 0;
+  const tied = arch.tiedEmbeddings; // a tied head reads the embedding table, even when a copy is stored
+  const bytes = Math.round(h * vocab * bytesPerParam(tied ? arch.globals.embed : arch.globals.head));
   return step({
-    id: "lm_head", part: "head", title: "Output projection to logits", flops: 2 * h * vocab, bytesRead: h * vocab * BYTES,
+    id: "lm_head", part: "head", title: "Output projection to logits", flops: 2 * h * vocab, bytesRead: bytes,
     ops: [{ label: "lm_head", from: vec("x", h), to: vec("logits", vocab) }],
-    note: `Reads the full ${fmtInt(vocab)} × ${fmtInt(h)} matrix (${fmtBytes(h * vocab * BYTES)}) to score every vocabulary token for one position.${tied ? " This checkpoint ties it to the embedding table." : ""}`,
+    note: `Reads the full ${fmtInt(vocab)} × ${fmtInt(h)} matrix (${fmtBytes(bytes)}) to score every vocabulary token for one position.${tied ? " This checkpoint ties it to the embedding table." : ""}`,
   });
 }
 

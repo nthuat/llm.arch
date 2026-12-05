@@ -11,7 +11,8 @@ const BASE = {
 const model = (config, shapes) => {
   const source = {
     repo: "org/Model", baseOf: null, config, rawConfig: config,
-    tensors: new Map(Object.entries(shapes).map(([name, shape]) => [name, { dtype: "BF16", shape }])),
+    // A value is a bf16 shape or a { dtype, shape } tensor.
+    tensors: new Map(Object.entries(shapes).map(([name, t]) => [name, Array.isArray(t) ? { dtype: "BF16", shape: t } : t])),
   };
   return { arch: buildArch(source), config };
 };
@@ -226,5 +227,57 @@ describe("KV cache with a global-every-n sliding pattern", () => {
     const totals = modelTotals(m.arch, m.config, { position: 10 });
     assert.equal(totals.kvPerToken, 8 * 128);
     assert.equal(totals.kvAtPosition, 2 * 10 * 128 + 6 * 4 * 128);
+  });
+});
+
+
+describe("weight bytes follow the stored dtype", () => {
+  const formats = {
+    fp8: {
+      quantization_config: { quant_method: "fp8", fmt: "e4m3" },
+      store: (p, [out, inn]) => [[`${p}.weight`, { dtype: "F8_E4M3", shape: [out, inn] }], [`${p}.weight_scale_inv`, { dtype: "BF16", shape: [1, 1] }]],
+    },
+    awq: {
+      quantization_config: { quant_method: "awq", bits: 4, group_size: 32 },
+      store: (p, [out, inn]) => [
+        [`${p}.qweight`, { dtype: "I32", shape: [inn, out / 8] }],
+        [`${p}.qzeros`, { dtype: "I32", shape: [inn / 32, out / 8] }],
+        [`${p}.scales`, { dtype: "F16", shape: [inn / 32, out] }],
+      ],
+    },
+    bitsandbytes: {
+      quantization_config: { quant_method: "bitsandbytes", load_in_4bit: true },
+      store: (p, [out, inn]) => [[`${p}.weight`, { dtype: "U8", shape: [(out * inn) / 2, 1] }], [`${p}.weight.absmax`, { dtype: "F32", shape: [(out * inn) / 64] }]],
+    },
+  };
+  const quantLayer = (i, store) => Object.fromEntries(Object.entries(denseLayer(i)).flatMap(([name, shape]) =>
+    (/_proj\.weight$/.test(name) ? store(name.replace(/\.weight$/, ""), shape) : [[name, shape]])));
+  const quantized = (format) => {
+    const { quantization_config, store } = formats[format];
+    return model({ ...BASE, quantization_config }, { ...GLOBALS, ...quantLayer(0, store), ...quantLayer(1, store) });
+  };
+  const bf16 = journey(dense(), 0);
+  const WEIGHT_STEPS = { qkv: 3, o_proj: 1, ffn: 3 }; // projections per step
+
+  it("FP8 reads one byte per weight plus its scales, with the same FLOPs as bf16", () => {
+    const fp8 = journey(quantized("fp8"), 0);
+    for (const [id, projections] of Object.entries(WEIGHT_STEPS)) {
+      assert.equal(byId(fp8, id).flops, byId(bf16, id).flops, id);
+      assert.equal(byId(fp8, id).bytesRead, byId(bf16, id).bytesRead / 2 + projections * 2, id);
+    }
+  });
+  it("AWQ counts unpacked weights for FLOPs and reads under half the bf16 bytes", () => {
+    const awq = journey(quantized("awq"), 0);
+    for (const id of Object.keys(WEIGHT_STEPS)) {
+      assert.equal(byId(awq, id).flops, byId(bf16, id).flops, id);
+      assert.ok(byId(awq, id).bytesRead < byId(bf16, id).bytesRead / 2, id);
+    }
+  });
+  it("packed storage shapes, such as a bitsandbytes q_proj of [n, 1], do not change heads or widths", () => {
+    for (const format of Object.keys(formats)) {
+      const steps = journey(quantized(format), 0);
+      assert.equal(byId(steps, "qkv").ops[0].to, "q [64] = 4 heads × 16", format);
+      for (const id of ["qkv", "attend", "o_proj", "ffn"]) assert.deepEqual(byId(steps, id).ops, byId(bf16, id).ops, `${format} ${id}`);
+    }
   });
 });

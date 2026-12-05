@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { PARTS, buildArch, collapse, configEntries, period, summarize, totalParams } from "./arch.js";
 import { renderSvg } from "./diagram.js";
@@ -80,7 +81,7 @@ describe("mlpType comes from tensor evidence", () => {
   });
   it("groups experts of one layer into a single pattern with a count", () => {
     const ffn = buildArch(source(MOE_CFG, MOE_SHAPES)).layers[1].tensors.ffn;
-    assert.deepEqual(group(ffn, "mlp.experts.N.gate_proj.weight").shapes, [{ shape: [2, 4], count: 2 }]);
+    assert.deepEqual(group(ffn, "mlp.experts.N.gate_proj.weight").shapes, [{ shape: [2, 4], dtype: "BF16", count: 2 }]);
     assert.equal(group(ffn, "mlp.experts.N.gate_proj.weight").params, 16);
   });
   it("falls back to config when there are no tensors", () => {
@@ -196,6 +197,12 @@ describe("diagram", () => {
     for (const id of ["embed", "norm1", "attn", "norm2", "ffn", "final_norm", "head"]) assert.match(svg, new RegExp(`data-part="${id}"`));
     assert.equal((svg.match(/stroke="#e11d48" stroke-width="2.5"/g) ?? []).length, 1);
     assert.equal((renderSvg(arch, { part: null }).match(/stroke-width="2.5"/g) ?? []).length, 0);
+  });
+  it("MLA shows the KV latent and separate q/k and v head dims instead of hidden / heads", () => {
+    const cfg = { ...BASE, kv_lora_rank: 512, qk_nope_head_dim: 128, qk_rope_head_dim: 64, v_head_dim: 128 };
+    const svg = renderSvg(buildArch(source(cfg))).replace(/<tspan[^>]*>|<\/tspan>/g, "");
+    assert.match(svg, /48 heads, KV latent 512/);
+    assert.match(svg, /q\/k head dim 192, v 128/);
   });
   it("escapes the title and declares the SVG namespace", () => {
     const svg = renderSvg(arch, { title: "A <b> & \"c\"" });
@@ -335,4 +342,26 @@ describe("sliding-window layer patterns without layer_types", () => {
     const list = types({ use_sliding_window: true, sliding_window: 128, sliding_window_pattern: "interleave", sliding_window_period: 4 });
     assert.deepEqual(full(list), [0, 4]);
   });
+});
+
+
+describe("shared cases with the Python self-check (fixtures/arch-cases.json)", () => {
+  const { base, cases } = JSON.parse(readFileSync(new URL("../fixtures/arch-cases.json", import.meta.url), "utf8"));
+  const read = {
+    layerTypes: (arch) => arch.layers.map((l) => l.attnType),
+    attn: (arch) => arch.attn,
+    headDim: (arch) => arch.dims.headDim,
+    vHeadDim: (arch) => arch.dims.vHeadDim,
+    kvLatent: (arch) => arch.dims.kvLatent,
+    params: (arch) => Object.fromEntries(Object.entries(arch.params.byPart).filter(([, n]) => n)),
+    activeCore: (arch) => arch.params.activeCore,
+  };
+  for (const c of cases) {
+    it(c.name, () => {
+      const config = { ...base, ...c.config };
+      const tensors = new Map(Object.entries(c.tensors ?? {}).map(([name, [dtype, shape]]) => [name, { dtype, shape }]));
+      const arch = buildArch({ repo: "org/Case", config, rawConfig: config, tensors });
+      for (const [key, want] of Object.entries(c.expect)) assert.deepEqual(read[key](arch), want, key);
+    });
+  }
 });
