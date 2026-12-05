@@ -1,5 +1,6 @@
 // DOM for the detail panel. All text goes through textContent, so HF-supplied strings cannot inject markup.
 import { PARTS, PART_IDS, configEntries, fmtInt, fmtParams, totalParams } from "./arch.js";
+import { formatLayers } from "./mechanisms.js";
 
 export function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -71,6 +72,23 @@ function attentionRow({ attn, dims: d }) {
   return `${attn}, ${d.heads} Q / ${d.kvHeads} KV heads, head dim ${d.headDim}`;
 }
 
+const factLabel = (key) => key.replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`);
+const factText = (key, value) => (typeof value !== "number" ? String(value) : /params/i.test(key) ? fmtParams(value) : fmtInt(value));
+
+function mechanismsSection(arch) {
+  if (!arch.mechanisms.length) return [];
+  const card = (m) => h("section", { class: "mech" },
+    h("h4", {}, m.name),
+    h("p", { class: "sub" }, formatLayers(m.layers, arch.dims.layers)),
+    h("dl", { class: "cfg" }, Object.entries(m.facts).flatMap(([k, v]) => [h("dt", {}, factLabel(k)), h("dd", {}, factText(k, v))])),
+    h("details", {},
+      h("summary", {}, "Details"),
+      h("p", { class: "explain" }, m.explain),
+      h("p", { class: "sub" }, `Evidence: ${m.evidence.join("; ") || "none"}`),
+      h("p", { class: "sub" }, `Source: ${m.ref}`)));
+  return [h("h3", {}, "Mechanisms"), ...arch.mechanisms.map(card)];
+}
+
 function overview(arch) {
   const d = arch.dims;
   const rows = [
@@ -83,6 +101,7 @@ function overview(arch) {
     h("h2", {}, arch.title),
     h("p", { class: "sub" }, "Click a block in the diagram, or pick one below, to see what it does and which config keys and tensors back it."),
     h("dl", { class: "cfg" }, rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+    ...mechanismsSection(arch),
   ];
 }
 

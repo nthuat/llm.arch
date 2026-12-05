@@ -1,4 +1,5 @@
 // Pure domain: ModelSource -> Arch. No DOM, no network.
+import { detectMechanisms } from "./mechanisms.js";
 
 export const EXPERT_COUNT_KEYS = ["num_experts", "n_routed_experts", "num_local_experts", "moe_num_experts"];
 export const EXPERT_TOPK_KEYS = ["num_experts_per_tok", "experts_top_k", "num_experts_per_token", "moe_topk", "moe_k"];
@@ -379,7 +380,7 @@ export function buildArch(source) {
   const topK = firstInt(cfg, EXPERT_TOPK_KEYS);
   const active = experts && topK ? scan.byPart.core - scan.routed + Math.floor((scan.routed * topK) / experts) : scan.byPart.core;
   const adapter = source.baseOf?.adapterRepo ?? source.repo;
-  return {
+  const arch = {
     repo: source.repo,
     title: adapter.split("/").pop(),
     dims,
@@ -398,6 +399,7 @@ export function buildArch(source) {
     globals: mapValues(scan.globals, groupTensors),
     pattern: patternOf(types),
   };
+  return { ...arch, mechanisms: detectMechanisms(source, arch) };
 }
 
 // ---------- config display ----------
