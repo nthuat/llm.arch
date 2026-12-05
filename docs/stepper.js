@@ -24,8 +24,15 @@ const metric = (label, value, approx) =>
   [h("dt", {}, label), h("dd", { title: approx ? "Estimate" : null }, approx ? `≈ ${value}` : value)];
 
 function opLine({ label, from, to }) {
-  return h("div", { class: "op" }, h("span", { class: "op-label" }, label), h("code", {}, `${from} → ${to}`));
+  return h("div", { class: "op" }, h("span", { class: "op-label" }, label),
+    h("code", {}, from, h("span", { class: "arrow" }, " → "), h("span", { class: "to" }, to)));
 }
+
+const tile = (label, value, approx) => h("div", {}, metric(label, value, approx));
+
+/** One segment per step, so the card shows how far through the journey the token is. */
+const progress = (steps, idx) => h("div", { class: "progress", "aria-hidden": "true" },
+  steps.map((_, i) => h("i", { "data-state": i < idx ? "done" : i === idx ? "active" : "pending" })));
 
 function stepCard({ steps, idx, onStep }) {
   const s = steps[idx];
@@ -34,15 +41,17 @@ function stepCard({ steps, idx, onStep }) {
     onclick: () => onStep(idx + delta),
   }, text);
   return h("section", { class: "step-card", tabindex: "0", "data-focus": "card", "aria-label": `Step ${idx + 1} of ${steps.length}: ${s.title}` },
-    h("div", { class: "step-head" }, h("span", { class: "counter" }, `${idx + 1} / ${steps.length}`), h("h2", {}, s.title)),
+    progress(steps, idx),
+    h("div", { class: "step-head" }, h("span", { class: "counter" }, String(idx + 1).padStart(2, "0"), h("small", {}, `/ ${steps.length}`)), h("h2", {}, s.title)),
     h("div", { class: "ops" }, s.ops.map(opLine)),
-    h("dl", { class: "metrics" },
-      metric("FLOPs", fmtFlops(s.flops), s.approx),
-      metric("Bytes read", fmtBytes(s.bytesRead), s.approx),
-      metric("KV write", s.kvBytes ? fmtBytes(s.kvBytes) : "none", false)),
+    h("dl", { class: "metrics tiles" },
+      tile("FLOPs", fmtFlops(s.flops), s.approx),
+      tile("Bytes read", fmtBytes(s.bytesRead), s.approx),
+      tile("KV write", s.kvBytes ? fmtBytes(s.kvBytes) : "none", false)),
     s.approx ? h("p", { class: "sub" }, "≈ marks an estimate from a model of this attention kind, not exact tensor sizes.") : null,
     h("p", { class: "explain" }, s.note),
-    h("div", { class: "step-nav" }, nav(-1, "Previous", "prev"), nav(1, "Next", "next")));
+    h("div", { class: "step-nav" }, nav(-1, "← Previous", "prev"), nav(1, "Next →", "next")),
+    h("p", { class: "hint" }, h("kbd", {}, "←"), " ", h("kbd", {}, "→"), " step while this panel has focus"));
 }
 
 function positionField({ pos, max, onPos }) {

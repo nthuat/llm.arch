@@ -11,7 +11,7 @@ Example: https://thuat.dev/llm.arch/?model=poolside/Laguna-S-2.1&layer=3&part=at
 - Click a block (attention, feed forward, norms, embedding, LM head) to read what it does for this model, the config keys behind it, and the real tensors with their shapes and parameter counts.
 - Pick any layer in the layer strip. The diagram follows it, so a dense first layer or a full-attention layer between sliding-window layers shows as itself.
 - Parameter totals split into core, embedding, MTP and vision, plus the core parameters active per token for MoE models.
-- Switch to Step through to follow one token through the selected layer, block by block. Each step highlights its block in the diagram and shows the real tensor shapes, the FLOPs, the bytes of weights and KV cache read, and the KV bytes written. A token position input prices the attention scan, and a totals card sums FLOPs, memory traffic and KV cache for the whole model. Linear attention and MLA numbers are marked as estimates.
+- Switch to Step through to follow one token through the selected layer, block by block. The diagram follows each step: the model column lights the path the token has taken, and a stage beside it zooms into the current block and draws the operation of that step, such as the three projections, the RoPE rotation, the append to the KV cache, the scan over the cache, or the router picking experts. The step card shows the real tensor shapes, the FLOPs, the bytes of weights and KV cache read, and the KV bytes written. A token position input prices the attention scan, and a totals card sums FLOPs, memory traffic and KV cache for the whole model. Linear attention and MLA numbers are marked as estimates.
 - Download the diagram as SVG or PNG, or copy a link that reopens the same model, layer and block.
 
 ## How it works
@@ -22,7 +22,7 @@ The browser calls three Hugging Face endpoints, all of which allow cross-origin 
 2. `/{repo}/resolve/main/config.json`. Multimodal configs are unwrapped to `text_config`.
 3. A `Range` request for the first 256 KB of each safetensors shard. A safetensors file starts with an 8-byte little-endian header length followed by a JSON table of tensor names, dtypes and shapes, which is all the diagram needs.
 
-`docs/hf.js` is the only module that talks to the network and validates what comes back. `docs/arch.js` turns config and tensors into an architecture model, and `docs/diagram.js` renders it to SVG. Both are pure functions.
+`docs/hf.js` is the only module that talks to the network and validates what comes back. `docs/arch.js` turns config and tensors into an architecture model, and `docs/diagram.js` renders it to SVG. Both are pure functions. `docs/scene.js` maps a step to what the diagram lights up, and `docs/stage.js` draws that step-through picture for the page. The downloads always use the static diagram from `docs/diagram.js`.
 
 ## Run locally
 

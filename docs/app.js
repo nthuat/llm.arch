@@ -2,6 +2,7 @@
 import { HfError, fetchModel, parseRepoInput } from "./hf.js";
 import { PARTS, buildArch } from "./arch.js";
 import { renderSvg } from "./diagram.js";
+import { renderStepSvg } from "./stage.js";
 import { h, panelNodes } from "./panel.js";
 import { DEFAULT_POSITION, modelTotals, stepsFor } from "./steps.js";
 import { clampPosition, maxPosition, stepperNodes } from "./stepper.js";
@@ -29,6 +30,7 @@ let state = { model: null, layer: 0, part: null, title: "", mode: "explore", ste
 let session = null; // { source, arch } for state.model
 let journey = null; // step-mode steps, totals and clamped step index for the current render
 let loadId = 0;
+const narrow = matchMedia("(max-width: 900px)"); // the same breakpoint the stylesheet stacks the page at
 
 // ---------- state <-> URL ----------
 
@@ -94,7 +96,15 @@ function notesFor({ source, arch }) {
 // ---------- rendering ----------
 
 const effectiveTitle = () => state.title || session.arch.title;
-const svgFor = (part) => renderSvg(session.arch, { layer: state.layer, part, title: effectiveTitle() });
+/** The download: the static diagram on white paper, with no selection and no step state. */
+const exportSvg = () => renderSvg(session.arch, { layer: state.layer, title: effectiveTitle() });
+
+/** What the page shows: the static diagram in the night theme, or the step-through picture while stepping. */
+function pageSvg() {
+  const view = { layer: state.layer, title: effectiveTitle() };
+  if (!journey?.steps) return renderSvg(session.arch, { ...view, part: state.part, theme: "night" });
+  return renderStepSvg(session.arch, { ...view, steps: journey.steps, idx: journey.idx, pos: state.pos, compact: narrow.matches });
+}
 
 function renderStrip() {
   const { layers } = session.arch;
@@ -142,12 +152,11 @@ function render(refocus = null) {
   const stepping = state.mode === "step";
   const focusKey = el.panel.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
   journey = stepping ? buildJourney() : null;
-  const part = stepping ? journey.steps?.[journey.idx].part ?? null : state.part;
   el.main.hidden = false;
   el.main.dataset.mode = state.mode;
   renderStrip();
   el.modes.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === state.mode)));
-  el.diagram.innerHTML = svgFor(part);
+  el.diagram.innerHTML = pageSvg();
   el.panel.replaceChildren(...(stepping ? stepPanel() : panelNodes({
     ...session, layerIndex: state.layer, part: state.part,
     onPart: (next) => setState({ part: next }),
@@ -250,12 +259,13 @@ function wireEvents() {
     e.preventDefault();
     moveLayer(deltas[e.key], el.strip.children);
   });
+  narrow.addEventListener("change", () => session && render());
   el.title.addEventListener("input", () => {
     const text = el.title.value.trim();
     setState({ title: text === session?.arch.title ? "" : text });
   });
-  $("dl-svg").addEventListener("click", () => downloadSvg(svgFor(null), effectiveTitle()));
-  $("dl-png").addEventListener("click", () => downloadPng(svgFor(null), effectiveTitle()).catch((e) => showMessage(el.error, friendly(e))));
+  $("dl-svg").addEventListener("click", () => downloadSvg(exportSvg(), effectiveTitle()));
+  $("dl-png").addEventListener("click", () => downloadPng(exportSvg(), effectiveTitle()).catch((e) => showMessage(el.error, friendly(e))));
   $("copy-link").addEventListener("click", async (e) => {
     const copied = await copyLink(location.href, el.share);
     e.target.textContent = copied ? "Link copied" : "Press Ctrl/Cmd+C";
