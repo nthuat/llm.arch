@@ -12,8 +12,8 @@ import { copyLink, downloadPng, downloadSvg } from "./export.js";
 import { candidatesOf, cardOf, compactParams, dedupeByType, specialOf, summaryOf } from "./trending.js";
 
 const EXAMPLES = [
-  "poolside/Laguna-S-2.1", "Nanbeige/Nanbeige4.2-3B", "Qwen/Qwen4-35B-A3B",
-  "upstage/Solar-Open2-250B", "Motif-Technologies/Motif-3",
+  // Well-known open models, one per architecture idea: dense, sliding+full MoE (1:1, 5:1), MLA + MoE, hybrid linear attention.
+  "Qwen/Qwen3-8B", "openai/gpt-oss-20b", "google/gemma-4-26B-A4B-it", "deepseek-ai/DeepSeek-V3", "Qwen/Qwen4-35B-A3B",
 ];
 /** @typedef {"dark" | "light"} PageTheme */
 const DIAGRAM_THEME = { dark: "night", light: "day" };
