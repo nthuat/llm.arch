@@ -102,6 +102,12 @@ describe("MoE layer", () => {
     assert.equal(byId(steps, "router").bytesRead, 4 * 64 * 2);
     assert.ok(byId(steps, "experts").bytesRead < (routedAll + shared) * 2);
   });
+  it("is exact, not an estimate, when every expert tensor is present and there is no shared expert", () => {
+    const noShared = { ...BASE, num_experts: 4, experts_top_k: 2, moe_intermediate_size: 8 };
+    const routedOnly = (i) => Object.fromEntries(Object.entries(clean(moeShapes(i))).filter(([name]) => !name.includes("shared")));
+    const exact = journey(model(noShared, { ...GLOBALS, ...routedOnly(0), ...routedOnly(1) }), 0);
+    assert.equal(byId(exact, "experts").approx, false);
+  });
 });
 
 describe("sliding window", () => {

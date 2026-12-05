@@ -308,7 +308,7 @@ function expertsStep(ctx) {
   const routed = { params: Math.floor(all.params * frac), bytes: Math.floor(all.bytes * frac) };
   const shared = weights(ctx.ffn.shared, m && d ? m.shared * 3 * h * d : 0);
   const params = routed.params + shared.params;
-  const estimated = all.estimated || shared.estimated || !m;
+  const estimated = all.estimated || (m?.shared > 0 && shared.estimated) || !m;
   const kind = m ? `${m.topK} of ${m.experts}` : "the selected";
   return step({
     id: "experts", part: "ffn", title: "Selected experts and shared expert", flops: 2 * params, bytesRead: routed.bytes + shared.bytes, approx: estimated,
