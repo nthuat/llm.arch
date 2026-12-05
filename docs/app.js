@@ -144,6 +144,7 @@ function render(refocus = null) {
   journey = stepping ? buildJourney() : null;
   const part = stepping ? journey.steps?.[journey.idx].part ?? null : state.part;
   el.main.hidden = false;
+  el.main.dataset.mode = state.mode;
   renderStrip();
   el.modes.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === state.mode)));
   el.diagram.innerHTML = svgFor(part);

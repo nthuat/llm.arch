@@ -104,6 +104,7 @@ table.tensors td.num { text-align: right; white-space: nowrap; }
 @media (max-width: 900px) {
   main { grid-template-columns: minmax(0, 1fr); }
   .side { position: static; max-height: none; }
+  main[data-mode="step"] .side { order: -1; }
   aside { max-height: none; }
 }
 </style>

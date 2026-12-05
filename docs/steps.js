@@ -97,7 +97,7 @@ const matmul = ({ params, estimated }) => ({ flops: 2 * params, bytesRead: param
 const normStep = (id, part, title, pick) => (ctx) => {
   const w = weights(pick(ctx), ctx.hidden);
   return step({
-    id, part, title, ...matmul(w),
+    id, part, title, ...matmul(w), approx: false,
     ops: [{ label: normKind(ctx.arch), from: vec("x", ctx.hidden), to: vec("x_norm", ctx.hidden) }],
     note: `Reads ${fmtInt(w.params)} norm weights (${fmtBytes(w.params * BYTES)}) and rescales the vector. The arithmetic is negligible next to the matrix multiplies.`,
   });
@@ -150,7 +150,7 @@ function mlaOps(ctx) {
 function mlaProjStep(ctx) {
   const w = weights(ctx.attnIn, 0);
   return step({
-    id: "qkv", part: "attn", title: "Latent query and key/value projections", ops: mlaOps(ctx), ...matmul(w), approx: true,
+    id: "qkv", part: "attn", title: "Latent query and key/value projections", ops: mlaOps(ctx), ...matmul(w),
     note: `Reads ${fmtBytes(w.params * BYTES)} of weights. Keys and values are compressed into a ${ctx.rank}-dimensional latent per token, which is all the cache stores.`,
   });
 }
@@ -161,7 +161,7 @@ function linearProjStep(ctx) {
   const ops = proj.map((g) => ({ label: g.pattern.replace(/\.weight$/, "").split(".").pop(), from: vec("x", ctx.hidden), to: `[${g.shapes[0].shape[0]}]` }));
   return step({
     id: "lin_proj", part: "attn", title: "Linear attention input projections",
-    ops: ops.length ? ops : [{ label: "in_proj", from: vec("x", ctx.hidden), to: "q, k, v and gates" }], ...matmul(w), approx: true,
+    ops: ops.length ? ops : [{ label: "in_proj", from: vec("x", ctx.hidden), to: "q, k, v and gates" }], ...matmul(w),
     note: `Reads ${fmtBytes(w.params * BYTES)} of weights, including the short convolution that mixes the last few tokens.`,
   });
 }
