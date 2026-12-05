@@ -1,0 +1,208 @@
+// UI shell. State {model, layer, part, title} is mirrored to the query string so every view is a link.
+import { HfError, fetchModel, parseRepoInput } from "./hf.js";
+import { PARTS, buildArch } from "./arch.js";
+import { renderSvg } from "./diagram.js";
+import { h, panelNodes } from "./panel.js";
+import { copyLink, downloadPng, downloadSvg } from "./export.js";
+
+const EXAMPLES = [
+  "poolside/Laguna-S-2.1", "Nanbeige/Nanbeige4.2-3B", "Qwen/Qwen4-35B-A3B",
+  "upstage/Solar-Open2-250B", "Motif-Technologies/Motif-3",
+];
+// Fixed per attention type so "full attention" reads the same color on every model.
+const KIND_COLORS = {
+  full_attention: "#2f6fb0", sliding_attention: "#d9822b", linear_attention: "#3f9a6c", chunked_attention: "#8a5cb8",
+};
+const OTHER_KIND_COLOR = "#6b7280";
+
+const $ = (id) => document.getElementById(id);
+const el = {
+  form: $("form"), input: $("model-input"), chips: $("chips"), progress: $("progress"), error: $("error"),
+  notes: $("notes"), main: $("main"), title: $("title-input"), strip: $("strip"), legend: $("legend"),
+  diagram: $("diagram"), panel: $("panel"), share: $("share-url"),
+};
+
+let state = { model: null, layer: 0, part: null, title: "" };
+let session = null; // { source, arch } for state.model
+let loadId = 0;
+
+// ---------- state <-> URL ----------
+
+function readUrl() {
+  const q = new URLSearchParams(location.search);
+  const layer = Number.parseInt(q.get("layer") ?? "", 10);
+  const part = q.get("part");
+  return {
+    model: q.get("model"),
+    layer: Number.isInteger(layer) && layer >= 0 ? layer : 0,
+    part: part && Object.hasOwn(PARTS, part) ? part : null,
+    title: q.get("title") ?? "",
+  };
+}
+
+function writeUrl() {
+  const q = new URLSearchParams();
+  if (state.model) q.set("model", state.model);
+  if (state.model && (state.layer || state.part)) q.set("layer", String(state.layer));
+  if (state.part) q.set("part", state.part);
+  if (state.title) q.set("title", state.title);
+  const query = q.toString().replace(/%2F/g, "/"); // slashes are legal in a query and keep org/name readable
+  history.replaceState(null, "", query ? `?${query}` : location.pathname);
+}
+
+function setState(patch, { refocus = null } = {}) {
+  state = { ...state, ...patch };
+  writeUrl();
+  if (session) render(refocus);
+}
+
+// ---------- messages ----------
+
+function showMessage(target, text) {
+  target.textContent = text;
+}
+
+function clearMessages() {
+  ["progress", "error", "notes"].forEach((k) => showMessage(el[k], ""));
+}
+
+function notesFor({ source, arch }) {
+  const notes = [];
+  if (source.baseOf) {
+    const rank = source.baseOf.rank ? ` rank ${source.baseOf.rank}` : "";
+    notes.push(`${source.baseOf.adapterRepo} is a LoRA adapter${rank} on base ${source.repo}. The diagram shows the base architecture.`);
+  }
+  if (source.tensors.size === 0) {
+    notes.push("No safetensors files were found, so this diagram uses config.json only. Tensor tables and parameter counts are unavailable.");
+  }
+  return notes.join(" ");
+}
+
+// ---------- rendering ----------
+
+const effectiveTitle = () => state.title || session.arch.title;
+const svgFor = (part) => renderSvg(session.arch, { layer: state.layer, part, title: effectiveTitle() });
+
+function renderStrip() {
+  const { layers } = session.arch;
+  const kinds = [...new Set(layers.map((l) => l.attnType))];
+  const color = (type) => KIND_COLORS[type] ?? OTHER_KIND_COLOR;
+  el.strip.replaceChildren(...layers.map((layer) => h("button", {
+    type: "button", "data-layer": layer.index, "data-moe": String(layer.mlpType === "moe"),
+    "aria-pressed": String(layer.index === state.layer), tabindex: layer.index === state.layer ? "0" : "-1",
+    "aria-label": `Layer ${layer.index}, ${layer.attnType.replace(/_/g, " ")}, ${layer.mlpType === "moe" ? "MoE" : "dense"} feed-forward`,
+    title: `Layer ${layer.index}: ${layer.attnType.replace(/_/g, " ")}, ${layer.mlpType}`,
+    style: `--k:${color(layer.attnType)}`,
+  }, String(layer.index))));
+  const swatches = kinds.map((k) => h("span", {}, h("i", { style: `--k:${color(k)}` }), k.replace(/_/g, " ")));
+  const hasMoe = layers.some((l) => l.mlpType === "moe");
+  el.legend.replaceChildren(...swatches, hasMoe ? h("span", {}, h("i", { class: "stripe" }), "white bar = MoE feed-forward") : "");
+}
+
+function render(refocus = null) {
+  el.main.hidden = false;
+  renderStrip();
+  el.diagram.innerHTML = svgFor(state.part);
+  el.panel.replaceChildren(...panelNodes({
+    ...session, layerIndex: state.layer, part: state.part,
+    onPart: (part) => setState({ part }),
+  }));
+  if (refocus) el.diagram.querySelector(`[data-part="${refocus}"]`)?.focus();
+}
+
+// ---------- loading ----------
+
+function friendly(error) {
+  if (error instanceof HfError) return error.message;
+  console.error(error);
+  return `Something went wrong while reading this model: ${error.message}`;
+}
+
+async function load(input, view) {
+  const id = ++loadId;
+  document.body.dataset.ready = "0";
+  clearMessages();
+  el.input.value = input;
+  try {
+    const repo = parseRepoInput(input);
+    showMessage(el.progress, `Looking up ${repo}...`);
+    const source = await fetchModel(repo, (text) => id === loadId && showMessage(el.progress, text));
+    if (id !== loadId) return;
+    const arch = buildArch(source);
+    session = { source, arch };
+    el.input.value = repo;
+    el.title.value = view.title || arch.title;
+    state = { model: repo, layer: Math.min(view.layer, arch.layers.length - 1), part: view.part, title: view.title };
+    writeUrl();
+    showMessage(el.progress, "");
+    showMessage(el.notes, notesFor(session));
+    render();
+  } catch (error) {
+    if (id !== loadId) return;
+    session = null;
+    el.main.hidden = true;
+    showMessage(el.progress, "");
+    showMessage(el.error, friendly(error));
+  } finally {
+    if (id === loadId) document.body.dataset.ready = "1";
+  }
+}
+
+// ---------- events ----------
+
+function moveLayer(delta, buttons) {
+  const next = Math.max(0, Math.min(buttons.length - 1, state.layer + delta));
+  setState({ layer: next });
+  el.strip.querySelector(`[data-layer="${next}"]`)?.focus();
+}
+
+function wireEvents() {
+  el.form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    load(el.input.value, { layer: 0, part: null, title: "" });
+  });
+  el.diagram.addEventListener("click", (e) => {
+    const part = e.target.closest("[data-part]")?.dataset.part;
+    if (part) setState({ part });
+  });
+  el.diagram.addEventListener("keydown", (e) => {
+    const part = e.target.closest?.("[data-part]")?.dataset.part;
+    if (part && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      setState({ part }, { refocus: part });
+    }
+  });
+  el.strip.addEventListener("click", (e) => {
+    const index = e.target.closest("[data-layer]")?.dataset.layer;
+    if (index !== undefined) setState({ layer: Number(index) });
+  });
+  el.strip.addEventListener("keydown", (e) => {
+    const deltas = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity };
+    if (!(e.key in deltas)) return;
+    e.preventDefault();
+    moveLayer(deltas[e.key], el.strip.children);
+  });
+  el.title.addEventListener("input", () => {
+    const text = el.title.value.trim();
+    setState({ title: text === session?.arch.title ? "" : text });
+  });
+  $("dl-svg").addEventListener("click", () => downloadSvg(svgFor(null), effectiveTitle()));
+  $("dl-png").addEventListener("click", () => downloadPng(svgFor(null), effectiveTitle()).catch((e) => showMessage(el.error, friendly(e))));
+  $("copy-link").addEventListener("click", async (e) => {
+    const copied = await copyLink(location.href, el.share);
+    e.target.textContent = copied ? "Link copied" : "Press Ctrl/Cmd+C";
+    setTimeout(() => { e.target.textContent = "Copy link"; }, 2500);
+  });
+}
+
+function init() {
+  el.chips.append(...EXAMPLES.map((repo) => h("button", {
+    type: "button", class: "chip", onclick: () => load(repo, { layer: 0, part: null, title: "" }),
+  }, repo)));
+  wireEvents();
+  const initial = readUrl();
+  if (initial.model) load(initial.model, initial);
+  else document.body.dataset.ready = "1";
+}
+
+init();

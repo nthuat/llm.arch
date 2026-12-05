@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Architecture Explorer</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="Paste a Hugging Face model and explore its architecture diagram, config and tensors.">
+<style>
+:root {
+  --bg: #f6f6f3; --fg: #1d1d1b; --muted: #62625c; --card: #ffffff; --border: #d9d9d2;
+  --accent: #0d47a1; --accent-fg: #ffffff; --accent-soft: #e4edf9; --err-bg: #fdecea; --err-fg: #8a1c14;
+  --note-bg: #fff6df; --note-fg: #5f4600; --focus: #e11d48; --paper: #ffffff;
+  --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413; --fg: #ececE6; --muted: #a2a29a; --card: #1e1e1c; --border: #3a3a36;
+    --accent: #8ab4f8; --accent-fg: #101418; --accent-soft: #23303f; --err-bg: #3a1c19; --err-fg: #ffb4ab;
+    --note-bg: #332a12; --note-fg: #f0d58a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 var(--ui); }
+.wrap { max-width: 1600px; margin: 0 auto; padding: 20px 16px 48px; }
+h1 { font-size: 22px; margin: 0 0 2px; }
+.lede { color: var(--muted); margin: 0 0 16px; }
+form { display: flex; gap: 8px; flex-wrap: wrap; }
+input[type=text] { font: inherit; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--fg); min-width: 0; }
+#model-input { flex: 1 1 320px; }
+button { font: inherit; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--fg); cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 0; align-items: center; }
+.chips span { color: var(--muted); font-size: 13px; }
+.chip { padding: 3px 10px; font-size: 13px; border-radius: 999px; font-family: var(--mono); }
+.msg { margin: 12px 0 0; padding: 10px 14px; border-radius: 8px; }
+.msg:empty { display: none; }
+.msg.error { background: var(--err-bg); color: var(--err-fg); }
+.msg.note { background: var(--note-bg); color: var(--note-fg); }
+.msg.progress { color: var(--muted); padding-left: 0; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 16px; margin-top: 16px; align-items: start; }
+main[hidden] { display: none; }
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
+.toolbar label { color: var(--muted); font-size: 13px; }
+#title-input { flex: 1 1 200px; }
+#share-url { flex: 1 1 100%; font-family: var(--mono); font-size: 12px; }
+.strip-box { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+.strip { display: flex; flex-wrap: wrap; gap: 3px; }
+.strip button { min-width: 28px; height: 28px; padding: 0 4px; font-size: 11px; font-family: var(--mono); border-radius: 5px; border: 2px solid transparent; background: var(--k, #777); color: #fff; }
+.strip button[data-moe="true"] { box-shadow: inset 0 -5px 0 rgba(255, 255, 255, 0.85); }
+.strip button[aria-pressed="true"] { border-color: var(--focus); outline: 2px solid var(--focus); outline-offset: 1px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 8px; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; background: var(--k); }
+.legend i.stripe { background: #777; box-shadow: inset 0 -4px 0 rgba(255, 255, 255, 0.85); }
+.paper { background: var(--paper); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
+.paper svg { display: block; width: 100%; height: auto; min-width: 760px; }
+.paper [data-part]:hover { filter: brightness(0.93); }
+aside { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+aside h2 { font-size: 18px; margin: 0; }
+aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 16px 0 6px; }
+.sub { color: var(--muted); font-size: 13px; margin: 2px 0 8px; }
+.explain { margin: 8px 0 0; }
+.parts { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+.parts button { padding: 2px 8px; font-size: 12px; }
+.parts button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+dl.cfg { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; font-size: 12.5px; }
+dl.cfg dt { font-family: var(--mono); color: var(--muted); }
+dl.cfg dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+table.tensors { border-collapse: collapse; width: 100%; font-size: 12px; font-family: var(--mono); }
+table.tensors th { text-align: left; color: var(--muted); font-weight: 600; padding: 2px 6px 4px 0; }
+table.tensors td { padding: 3px 6px 3px 0; vertical-align: top; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+table.tensors td.num { text-align: right; white-space: nowrap; }
+.totals { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+.empty { color: var(--muted); font-size: 13px; margin: 0; }
+@media (max-width: 900px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  aside { position: static; max-height: none; }
+}
+</style>
+</head>
+<body data-ready="0">
+<div class="wrap">
+  <h1>LLM Architecture Explorer</h1>
+  <p class="lede">Paste a Hugging Face model link or <code>org/name</code>. Everything is read in your browser from <code>config.json</code> and the safetensors headers, no weights are downloaded.</p>
+  <form id="form" autocomplete="off">
+    <input type="text" id="model-input" name="model" placeholder="https://huggingface.co/poolside/Laguna-S-2.1" aria-label="Hugging Face model link or org/name" spellcheck="false" required>
+    <button class="primary" type="submit">Draw architecture</button>
+  </form>
+  <div class="chips" id="chips"><span>Try:</span></div>
+  <div class="msg progress" id="progress" role="status" aria-live="polite"></div>
+  <div class="msg error" id="error" role="alert"></div>
+  <div class="msg note" id="notes"></div>
+  <main id="main" hidden>
+    <section aria-label="Architecture diagram">
+      <div class="toolbar">
+        <label for="title-input">Title</label>
+        <input type="text" id="title-input" aria-label="Diagram title">
+        <button type="button" id="dl-svg">Download SVG</button>
+        <button type="button" id="dl-png">Download PNG</button>
+        <button type="button" id="copy-link">Copy link</button>
+        <input type="text" id="share-url" readonly hidden aria-label="Share link">
+      </div>
+      <div class="strip-box">
+        <div class="strip" id="strip" role="group" aria-label="Decoder layers. Use left and right arrow keys to move."></div>
+        <div class="legend" id="legend"></div>
+      </div>
+      <div class="paper" id="diagram"></div>
+    </section>
+    <aside id="panel" aria-live="polite"></aside>
+  </main>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

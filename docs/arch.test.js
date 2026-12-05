@@ -1,0 +1,319 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import { PARTS, buildArch, collapse, configEntries, period, summarize, totalParams } from "./arch.js";
+import { renderSvg } from "./diagram.js";
+import { HfError, fetchModel, parseRepoInput } from "./hf.js";
+
+const BASE = {
+  vocab_size: 100, hidden_size: 64, num_hidden_layers: 4, num_attention_heads: 48, num_key_value_heads: 8,
+  head_dim: 128, max_position_embeddings: 1048576, intermediate_size: 256,
+};
+
+const source = (config, shapes = {}, extra = {}) => ({
+  repo: "org/Model", baseOf: null, config, rawConfig: config, ...extra,
+  tensors: new Map(Object.entries(shapes).map(([name, shape]) => [name, { dtype: "BF16", shape }])),
+});
+
+const group = (groups, pattern) => groups.find((g) => g.pattern === pattern);
+
+describe("collapse", () => {
+  it("replaces layer, expert and shard indices", () => {
+    assert.equal(collapse("layers.3.mlp.experts.17.w"), "layers.N.mlp.experts.N.w");
+    assert.equal(collapse("ngram_embedding.shard_10.weight"), "ngram_embedding.shard_N.weight");
+  });
+  it("leaves digits inside names alone", () => {
+    assert.equal(collapse("blocks.0.conv1d.weight"), "blocks.N.conv1d.weight");
+    assert.equal(collapse("layers.2.mlp.fc1.weight"), "layers.N.mlp.fc1.weight");
+  });
+});
+
+describe("period", () => {
+  it("finds the repeating cycle", () => {
+    assert.equal(period(["f", "s", "s", "s", "f", "s", "s", "s"]), 4);
+    assert.equal(period(["a", "a", "a"]), 1);
+    assert.equal(period(["a", "b", "a"]), 3);
+  });
+});
+
+describe("layer types from config", () => {
+  it("Solar gqa_layers are full attention, the rest linear", () => {
+    const arch = buildArch(source({ ...BASE, num_hidden_layers: 8, gqa_layers: [0, 4] }));
+    const kinds = arch.layers.map((l) => l.attnType);
+    assert.equal(kinds.filter((k) => k === "linear_attention").length, 6);
+    assert.deepEqual(arch.pattern, { cycle: kinds.slice(0, 4), repeat: 2, ratio: "3:1" });
+  });
+  it("layer_types wins and defaults to full_attention otherwise", () => {
+    const mixed = buildArch(source({ ...BASE, layer_types: ["full_attention", "sliding_attention", "sliding_attention", "sliding_attention"] }));
+    assert.deepEqual(mixed.layers.map((l) => l.attnType[0]), ["f", "s", "s", "s"]);
+    assert.equal(buildArch(source(BASE)).pattern, null);
+  });
+  it("use_rope false is NoPE and partial rotary is Partial RoPE", () => {
+    assert.equal(buildArch(source({ ...BASE, use_rope: false })).pos, "NoPE");
+    assert.equal(buildArch(source({ ...BASE, rope_parameters: { partial_rotary_factor: 0.5 } })).pos, "Partial RoPE");
+    assert.equal(buildArch(source(BASE)).pos, "RoPE");
+  });
+});
+
+describe("attention kind", () => {
+  it("detects MLA from kv_lora_rank, otherwise MHA, MQA or GQA", () => {
+    assert.equal(buildArch(source({ ...BASE, kv_lora_rank: 512 })).attn, "MLA");
+    assert.equal(buildArch(source({ ...BASE, num_key_value_heads: 48 })).attn, "MHA");
+    assert.equal(buildArch(source({ ...BASE, num_key_value_heads: 1 })).attn, "MQA");
+    assert.equal(buildArch(source(BASE)).attn, "GQA");
+  });
+});
+
+const MOE_CFG = { ...BASE, num_experts: 2, experts_top_k: 1, moe_intermediate_size: 32, shared_expert_intermediate_size: 32 };
+const MOE_SHAPES = {
+  "model.layers.0.mlp.gate_proj.weight": [8, 4],
+  "model.layers.1.mlp.experts.0.gate_proj.weight": [2, 4],
+  "model.layers.1.mlp.experts.1.gate_proj.weight": [2, 4],
+  "model.layers.2.mlp.experts.gate_up_proj": [2, 4, 4],
+  "model.layers.3.moe.router.weight": [2, 4],
+};
+
+describe("mlpType comes from tensor evidence", () => {
+  it("marks a dense first layer and MoE for the rest, and reads experts_top_k", () => {
+    const arch = buildArch(source(MOE_CFG, MOE_SHAPES));
+    assert.deepEqual(arch.layers.map((l) => l.mlpType), ["dense", "moe", "moe", "moe"]);
+    assert.deepEqual(arch.moe, { experts: 2, topK: 1, shared: 1, expertDim: 32 });
+  });
+  it("groups experts of one layer into a single pattern with a count", () => {
+    const ffn = buildArch(source(MOE_CFG, MOE_SHAPES)).layers[1].tensors.ffn;
+    assert.deepEqual(group(ffn, "mlp.experts.N.gate_proj.weight").shapes, [{ shape: [2, 4], count: 2 }]);
+    assert.equal(group(ffn, "mlp.experts.N.gate_proj.weight").params, 16);
+  });
+  it("falls back to config when there are no tensors", () => {
+    const arch = buildArch(source({ ...MOE_CFG, first_k_dense_replace: 1 }));
+    assert.deepEqual(arch.layers.map((l) => l.mlpType), ["dense", "moe", "moe", "moe"]);
+    assert.equal(totalParams(arch), 0);
+  });
+});
+
+describe("part classification", () => {
+  const shapes = {
+    "model.embed_tokens.weight": [100, 64],
+    "model.layers.0.input_layernorm.weight": [64],
+    "model.layers.0.self_attn.q_proj.weight": [64, 64],
+    "model.layers.0.self_attn.q_norm.weight": [128],
+    "model.layers.0.post_attention_layernorm.weight": [64],
+    "model.layers.0.mlp.down_proj.weight": [64, 256],
+    "model.layers.0.layer_scalar": [1],
+    "model.norm.weight": [64],
+    "lm_head.weight": [100, 64],
+    "mtp.layers.0.self_attn.q_proj.weight": [8, 8],
+    "model.visual.blocks.0.attn.qkv.weight": [4, 4],
+    "model.layers.1.ple.ngram_embedding.shard_0.weight": [10, 4],
+    "model.layers.1.ple.ngram_embedding.shard_1.weight": [10, 4],
+    "ngram_embedding.shard_0.weight": [10, 4],
+  };
+  const arch = buildArch(source(BASE, shapes));
+  const l0 = arch.layers[0].tensors;
+  it("splits a layer into norm1, attn, norm2, ffn and other", () => {
+    assert.deepEqual(l0.norm1.map((g) => g.pattern), ["input_layernorm.weight"]);
+    assert.deepEqual(l0.attn.map((g) => g.pattern).sort(), ["self_attn.q_norm.weight", "self_attn.q_proj.weight"]);
+    assert.deepEqual(l0.norm2.map((g) => g.pattern), ["post_attention_layernorm.weight"]);
+    assert.deepEqual(l0.ffn.map((g) => g.pattern), ["mlp.down_proj.weight"]);
+    assert.deepEqual(l0.other.map((g) => g.pattern), ["layer_scalar"]);
+  });
+  it("sends globals, mtp, vision and n-gram embeddings to the global parts", () => {
+    assert.deepEqual(arch.globals.final_norm.map((g) => g.pattern), ["model.norm.weight"]);
+    assert.deepEqual(arch.globals.head.map((g) => g.pattern), ["lm_head.weight"]);
+    assert.deepEqual(arch.globals.mtp.map((g) => g.pattern), ["mtp.layers.N.self_attn.q_proj.weight"]);
+    assert.deepEqual(arch.globals.vision.map((g) => g.pattern), ["model.visual.blocks.N.attn.qkv.weight"]);
+    const ngram = group(arch.globals.embed, "model.layers.N.ple.ngram_embedding.shard_N.weight");
+    assert.equal(ngram.shapes[0].count, 2);
+    assert.ok(group(arch.globals.embed, "ngram_embedding.shard_N.weight"));
+    assert.deepEqual(arch.layers[1].tensors.other, []);
+  });
+});
+
+describe("param breakdown", () => {
+  const shapes = {
+    "model.embed_tokens.weight": [10, 4],
+    "model.layers.0.mlp.experts.0.w": [2, 4],
+    "model.layers.0.mlp.experts.1.w": [2, 4],
+    "model.layers.0.mlp.shared_expert.w": [2, 4],
+    "mtp.layers.0.mlp.experts.0.w": [1, 4],
+    "model.visual.blocks.0.w": [1, 4],
+  };
+  const cfg = { ...BASE, num_hidden_layers: 1, num_experts: 2, num_experts_per_tok: 1 };
+  it("splits core, embedding, mtp and vision, and discounts unrouted experts", () => {
+    const { params } = buildArch(source(cfg, shapes));
+    assert.deepEqual(params.byPart, { core: 24, embedding: 40, mtp: 4, vision: 4 });
+    assert.equal(params.activeCore, 16);
+  });
+  it("active equals core without MoE keys", () => {
+    assert.equal(buildArch(source({ ...BASE, num_hidden_layers: 1 }, shapes)).params.activeCore, 24);
+  });
+});
+
+describe("explanations", () => {
+  const text = (arch, part, layer = 0) => PARTS[part].explain(arch, arch.layers[layer]);
+  it("GQA states the group size and KV cache saving", () => {
+    assert.match(text(buildArch(source(BASE)), "attn"), /^48 query heads share 8 KV heads \(groups of 6\), so the KV cache is 6x smaller than full multi-head attention\./);
+  });
+  it("sliding window, linear and MLA layers describe their own mechanism", () => {
+    const arch = buildArch(source({ ...BASE, sliding_window: 512, layer_types: ["full_attention", "sliding_attention", "linear_attention", "full_attention"] }));
+    assert.match(text(arch, "attn", 1), /only to the previous 512 tokens, so this layer's KV cache stays bounded/);
+    assert.match(text(arch, "attn", 2), /fixed-size recurrent state instead of a KV cache that grows with context/);
+    assert.match(text(buildArch(source({ ...BASE, kv_lora_rank: 8 })), "attn"), /compresses keys and values into a small latent vector per token/);
+  });
+  it("MoE and dense layers differ in the ffn explanation", () => {
+    const arch = buildArch(source({ ...MOE_CFG, num_experts: 256, experts_top_k: 10 }, MOE_SHAPES));
+    assert.match(text(arch, "ffn", 1), /^A router sends each token to 10 of 256 experts plus 1 shared expert; only those run\./);
+    assert.match(text(arch, "ffn", 0), /^This layer is dense/);
+  });
+});
+
+describe("config display", () => {
+  it("summarizes long lists and dicts", () => {
+    assert.match(summarize(Array(10).fill("full_attention")), /^10 items \(full_attention×10\)/);
+    assert.equal(summarize([1, 2]), "[1,2]");
+    assert.ok(summarize({ a: "x".repeat(300) }).endsWith("…"));
+  });
+  it("filters keys per part and reaches vision keys outside text_config", () => {
+    const raw = { architectures: ["X"], vision_config: { depth: 3 }, text_config: { ...BASE, rms_norm_eps: 1e-6 } };
+    const src = { ...source(raw.text_config), rawConfig: raw };
+    assert.deepEqual(configEntries(src, "vision"), [["vision_config", '{"depth":3}']]);
+    assert.ok(configEntries(src, "norm1").some(([k]) => k === "rms_norm_eps"));
+    assert.ok(configEntries(src, "attn").some(([k]) => k === "num_key_value_heads"));
+  });
+});
+
+describe("diagram", () => {
+  const arch = buildArch(source(MOE_CFG, MOE_SHAPES));
+  it("labels the FFN and side panel by the selected layer", () => {
+    const dense = renderSvg(arch, { layer: 0, part: "ffn" });
+    const moe = renderSvg(arch, { layer: 1, part: "ffn" });
+    assert.match(dense, />Feed forward</);
+    assert.match(dense, /SwiGLU/);
+    assert.match(moe, />MoE</);
+    assert.match(moe, /MoE layer/);
+  });
+  it("marks every block clickable and outlines only the selected one", () => {
+    const svg = renderSvg(arch, { layer: 1, part: "attn" });
+    for (const id of ["embed", "norm1", "attn", "norm2", "ffn", "final_norm", "head"]) assert.match(svg, new RegExp(`data-part="${id}"`));
+    assert.equal((svg.match(/stroke="#e11d48" stroke-width="2.5"/g) ?? []).length, 1);
+    assert.equal((renderSvg(arch, { part: null }).match(/stroke-width="2.5"/g) ?? []).length, 0);
+  });
+  it("escapes the title and declares the SVG namespace", () => {
+    const svg = renderSvg(arch, { title: "A <b> & \"c\"" });
+    assert.ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg"'));
+    assert.ok(svg.includes("A &lt;b&gt; &amp; &quot;c&quot;"));
+  });
+  it("highlights the pattern row of the selected layer", () => {
+    const cfg = { ...MOE_CFG, layer_types: ["full_attention", "sliding_attention", "sliding_attention", "sliding_attention", "full_attention", "sliding_attention", "sliding_attention", "sliding_attention"], num_hidden_layers: 8 };
+    const svg = renderSvg(buildArch(source(cfg)), { layer: 5 });
+    assert.match(svg, /Repeat ×2/);
+    assert.match(svg, /3:1 ratio/);
+  });
+});
+
+describe("parseRepoInput", () => {
+  it("accepts links and org/name", () => {
+    assert.equal(parseRepoInput("https://huggingface.co/poolside/Laguna-S-2.1/tree/main"), "poolside/Laguna-S-2.1");
+    assert.equal(parseRepoInput("hf.co/Qwen/Qwen3.6-27B"), "Qwen/Qwen3.6-27B");
+    assert.equal(parseRepoInput("  org/name "), "org/name");
+  });
+  it("rejects anything else with a message", () => {
+    for (const bad of ["", "gpt2", "https://example.com/a/b", "https://huggingface.co/datasets/a/b", "a/b/c", "a b/c"]) {
+      assert.throws(() => parseRepoInput(bad), (e) => e instanceof HfError && e.kind === "invalid_input" && e.message.length > 10, bad);
+    }
+  });
+});
+
+describe("fetchModel against a fake Hugging Face", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  const safetensors = (table) => {
+    const json = new TextEncoder().encode(JSON.stringify(table));
+    const bytes = new Uint8Array(8 + json.length);
+    new DataView(bytes.buffer).setBigUint64(0, BigInt(json.length), true);
+    bytes.set(json, 8);
+    return bytes;
+  };
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+  const fakeHf = (routes) => {
+    globalThis.fetch = async (url, init) => {
+      const key = String(url).replace("https://huggingface.co/", "");
+      const route = routes[key];
+      if (!route) return new Response("nope", { status: 404 });
+      return typeof route === "function" ? route(init) : route;
+    };
+  };
+  const text = { ...BASE };
+  const header = { "model.embed_tokens.weight": { dtype: "BF16", shape: [100, 64], data_offsets: [0, 1] }, __metadata__: { format: "pt" } };
+  const part = (bytes) => new Response(bytes, { status: 206 });
+
+  it("unwraps text_config and reads a single safetensors header", async () => {
+    fakeHf({
+      "api/models/org/vlm": json({ siblings: [{ rfilename: "config.json" }, { rfilename: "model.safetensors" }] }),
+      "org/vlm/resolve/main/config.json": json({ vision_config: {}, text_config: text }),
+      "org/vlm/resolve/main/model.safetensors": () => part(safetensors(header)),
+    });
+    const model = await fetchModel("org/vlm");
+    assert.equal(model.config.hidden_size, 64);
+    assert.ok(model.rawConfig.vision_config);
+    assert.deepEqual(model.tensors.get("model.embed_tokens.weight"), { dtype: "BF16", shape: [100, 64] });
+  });
+
+  it("follows a LoRA adapter to its base and reads sharded headers", async () => {
+    fakeHf({
+      "api/models/org/lora": json({ siblings: [{ rfilename: "adapter_config.json" }] }),
+      "org/lora/resolve/main/adapter_config.json": json({ base_model_name_or_path: "org/base", r: 16 }),
+      "api/models/org/base": json({ siblings: [{ rfilename: "config.json" }, { rfilename: "model.safetensors.index.json" }] }),
+      "org/base/resolve/main/config.json": json(text),
+      "org/base/resolve/main/model.safetensors.index.json": json({ weight_map: { a: "s1.safetensors", b: "s2.safetensors" } }),
+      "org/base/resolve/main/s1.safetensors": () => part(safetensors({ a: { dtype: "F32", shape: [2], data_offsets: [0, 8] } })),
+      "org/base/resolve/main/s2.safetensors": () => part(safetensors({ b: { dtype: "F32", shape: [3], data_offsets: [0, 12] } })),
+    });
+    const model = await fetchModel("org/lora");
+    assert.deepEqual(model.baseOf, { adapterRepo: "org/lora", rank: 16 });
+    assert.equal(model.repo, "org/base");
+    assert.deepEqual([...model.tensors.keys()].sort(), ["a", "b"]);
+    assert.equal(buildArch(model).title, "lora");
+  });
+
+  it("returns an empty tensor map when there are no safetensors", async () => {
+    fakeHf({
+      "api/models/org/bin": json({ siblings: [{ rfilename: "config.json" }, { rfilename: "pytorch_model.bin" }] }),
+      "org/bin/resolve/main/config.json": json(text),
+    });
+    assert.equal((await fetchModel("org/bin")).tensors.size, 0);
+  });
+
+  it("maps failures to typed errors", async () => {
+    fakeHf({
+      "api/models/org/gated": json({ gated: "auto", siblings: [{ rfilename: "config.json" }] }),
+      "org/gated/resolve/main/config.json": new Response("", { status: 401 }),
+      "api/models/org/private": new Response("", { status: 401 }),
+      "api/models/org/odd": json({ siblings: [{ rfilename: "config.json" }] }),
+      "org/odd/resolve/main/config.json": json({ model_type: "mamba" }),
+    });
+    const kindOf = (repo) => fetchModel(repo).then(() => "ok", (e) => e.kind);
+    assert.equal(await kindOf("org/gated"), "gated");
+    assert.equal(await kindOf("org/private"), "not_found");
+    assert.equal(await kindOf("org/missing"), "not_found");
+    assert.equal(await kindOf("org/odd"), "unsupported");
+    globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
+    assert.equal(await kindOf("org/any"), "network");
+  });
+
+  it("rejects a malformed safetensors header and a server that ignores Range", async () => {
+    const bad = { x: { dtype: "F32", shape: [-1], data_offsets: [0, 1] } };
+    fakeHf({
+      "api/models/org/bad": json({ siblings: [{ rfilename: "config.json" }, { rfilename: "model.safetensors" }] }),
+      "org/bad/resolve/main/config.json": json(text),
+      "org/bad/resolve/main/model.safetensors": () => part(safetensors(bad)),
+    });
+    await assert.rejects(fetchModel("org/bad"), (e) => e.kind === "bad_data");
+    fakeHf({
+      "api/models/org/full": json({ siblings: [{ rfilename: "config.json" }, { rfilename: "model.safetensors" }] }),
+      "org/full/resolve/main/config.json": json(text),
+      "org/full/resolve/main/model.safetensors": () => new Response(safetensors(header), { status: 200 }),
+    });
+    await assert.rejects(fetchModel("org/full"), (e) => e.kind === "bad_data");
+  });
+});

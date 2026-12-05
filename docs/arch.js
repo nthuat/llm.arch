@@ -1,0 +1,344 @@
+// Pure domain: ModelSource -> Arch. No DOM, no network.
+
+export const EXPERT_COUNT_KEYS = ["num_experts", "n_routed_experts", "num_local_experts", "moe_num_experts"];
+export const EXPERT_TOPK_KEYS = ["num_experts_per_tok", "experts_top_k", "num_experts_per_token", "moe_topk", "moe_k"];
+const LONG_LIST = 8;
+const LONG_DICT = 200;
+const LAYER_RE = /layers\.(\d+)\./;
+const LAYER_PREFIX_RE = /^.*?layers\.\d+\./;
+const MOE_EVIDENCE = /\.(experts|moe)\./;
+
+// ---------- formatting ----------
+
+export const fmtInt = (n) => Number(n).toLocaleString("en-US");
+
+export function fmtParams(n) {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  return n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n);
+}
+
+/** 262144 -> 262k, 1048576 -> 1M. */
+export function short(n) {
+  return n >= 1e6 ? `${Math.round(n / 1e6)}M` : `${Math.round(n / 1e3)}k`;
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const ratio = (a, b) => +(a / b).toFixed(2);
+
+// ---------- PARTS registry ----------
+// One table drives tensor classification, the config-key filter, the clickable
+// diagram blocks and the explanations. Order matters: first match wins.
+// `side` parts are tested first and win even when the name contains `layers.N.`.
+// `bucket` is the param-breakdown group the part belongs to.
+
+function attnExplain(arch, layer) {
+  const { heads, kvHeads } = arch.dims;
+  const heading = kvHeads === heads ? "" : `${heads} query heads share ${kvHeads} KV heads. `;
+  if (layer.attnType === "linear_attention") {
+    return "Linear attention keeps a fixed-size recurrent state instead of a KV cache that grows with context.";
+  }
+  if (layer.attnType === "sliding_attention") {
+    const span = arch.slidingWindow ? `the previous ${fmtInt(arch.slidingWindow)} tokens` : "a fixed window of previous tokens";
+    return `Sliding-window attention: each token attends only to ${span}, so this layer's KV cache stays bounded. ${heading}`.trim();
+  }
+  if (layer.attnType === "chunked_attention") {
+    return "Chunked attention: tokens attend only within their own fixed-size chunk, so the KV cache per layer stays bounded.";
+  }
+  const kinds = {
+    MLA: "Multi-head latent attention compresses keys and values into a small latent vector per token to shrink the KV cache.",
+    MQA: `All ${heads} query heads share a single KV head, so the KV cache is ${heads}x smaller than full multi-head attention.`,
+    MHA: `Each of the ${heads} query heads has its own key and value head, so the KV cache is the largest of the common variants.`,
+    GQA: `${heads} query heads share ${kvHeads} KV heads (groups of ${ratio(heads, kvHeads)}), so the KV cache is ${ratio(heads, kvHeads)}x smaller than full multi-head attention.`,
+  };
+  const pos = {
+    RoPE: "Positions come from rotary embeddings (RoPE) applied to queries and keys.",
+    "Partial RoPE": "Positions come from rotary embeddings (RoPE) applied to only part of each head dimension.",
+    NoPE: "No positional encoding is applied here.",
+  };
+  return `${kinds[arch.attn]} ${pos[arch.pos]}`;
+}
+
+function ffnExplain(arch, layer) {
+  const { hidden, ffnDim, act } = arch.dims;
+  const m = arch.moe;
+  if (layer.mlpType === "moe") {
+    if (!m) return "This layer routes each token to a few expert feed-forward blocks; the config does not give the expert counts.";
+    const shared = m.shared ? ` plus ${plural(m.shared, "shared expert")}` : "";
+    const size = m.expertDim ? ` with hidden size ${fmtInt(m.expertDim)}` : "";
+    return `A router sends each token to ${m.topK} of ${m.experts} experts${shared}; only those run. Each expert is a small feed-forward block${size}.`;
+  }
+  const gate = act === "silu" ? "SwiGLU" : `gated ${act}`;
+  const width = ffnDim ? ` to ${fmtInt(ffnDim)}` : "";
+  const base = `A ${gate} feed-forward block: two parallel projections expand each token from ${fmtInt(hidden)}${width}, one is activated and multiplied into the other, and a third projects back to ${fmtInt(hidden)}.`;
+  return m ? `This layer is dense: every token uses the whole block instead of being routed to experts. ${base}` : base;
+}
+
+const normExplain = (where) => (arch) =>
+  `${normKind(arch)} rescales each token's ${fmtInt(arch.dims.hidden)}-dimensional vector to a stable magnitude ${where}, with one learned weight per hidden unit.`;
+
+export const PARTS = {
+  mtp: {
+    label: "MTP head", scope: "global", side: true, bucket: "mtp",
+    match: /(^|\.)mtp/, configKeys: /mtp|nextn|speculative/,
+    explain: () => "Multi-token prediction: an extra prediction head with its own transformer layer. It is used for speculative decoding to draft several tokens ahead, and it is not on the main forward path.",
+  },
+  vision: {
+    label: "Vision tower", scope: "global", side: true, bucket: "vision",
+    match: /(^|\.)(visual|vision_tower|vision_model)\./, configKeys: /vision|image|patch|visual|video/,
+    explain: () => "A vision encoder turns images into embeddings that are fed to the language model as extra tokens. It does not run for text-only input.",
+  },
+  norm1: {
+    label: "RMSNorm 1", scope: "layer", bucket: "core",
+    match: /(input_layernorm|attn_norm|attention_norm|\bln_1|\.norm1|pre_attention_layernorm)/,
+    configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$/,
+    explain: normExplain("before attention"),
+  },
+  norm2: {
+    label: "RMSNorm 2", scope: "layer", bucket: "core",
+    match: /(post_attention_layernorm|pre_feedforward_layernorm|post_feedforward_layernorm|ffn_norm|mlp_norm|\bln_2|\.norm2|pre_mlp_layernorm)/,
+    configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$/,
+    explain: normExplain("before the feed-forward block"),
+  },
+  attn: {
+    label: "Attention", scope: "layer", bucket: "core",
+    match: /(self_attn|linear_attn|attention|\.attn\.|mixer|conv1d|(^|[._])(q|k|v|o|qkv)_proj|in_proj|out_proj|A_log|dt_bias|kv_a_|kv_b_|q_a_|q_b_)/,
+    configKeys: /head|attn|attention|rope|rotary|window|kv_lora|q_lora|qk_|layer_types|gqa|linear_|conv|position|sliding|nope|chunk/,
+    explain: attnExplain,
+  },
+  ffn: {
+    label: "Feed forward", scope: "layer", bucket: "core",
+    match: /(mlp|moe|ffn|feed_forward|expert|router|gate_proj|up_proj|down_proj)/,
+    configKeys: /expert|moe|intermediate|hidden_act|router|mlp|shared|topk|top_k|dense|routed|n_group|scoring/,
+    explain: ffnExplain,
+  },
+  embed: {
+    label: "Token embedding", scope: "global", side: true, bucket: "embedding", // n-gram tables can sit inside layers
+    match: /embed|(^|\.)(wte|tok_embeddings)\./, configKeys: /vocab|embed|ngram|tie_word|pad_token/,
+    explain: (arch) => {
+      const extra = arch.globals.embed.some((g) => /ngram|shard/.test(g.pattern))
+        ? " This checkpoint also has n-gram embedding shards: extra lookup tables keyed on short token sequences."
+        : "";
+      return `A lookup table that turns each of the ${fmtInt(arch.dims.vocab)} token ids into a ${fmtInt(arch.dims.hidden)}-dimensional vector.${extra}`;
+    },
+  },
+  final_norm: {
+    label: "Final RMSNorm", scope: "global", bucket: "core",
+    match: /(^|\.)(norm|final_layernorm|final_norm|ln_f|norm_f)\.(weight|bias)$/,
+    configKeys: /norm_eps|rms_norm|layer_norm|norm_type/,
+    explain: (arch) => `The last ${normKind(arch)} before the output projection, so the logits are computed from a normalized hidden vector.`,
+  },
+  head: {
+    label: "Linear output layer", scope: "global", bucket: "embedding",
+    match: /(^|\.)(lm_head|output|score)\.(weight|bias)/, configKeys: /vocab|tie_word|logit|lm_head/,
+    explain: (arch) => {
+      const tied = totalParams(arch) > 0 && arch.globals.head.length === 0
+        ? " This checkpoint has no separate output matrix, so the head reuses the embedding table (tied weights)."
+        : "";
+      return `Projects each ${fmtInt(arch.dims.hidden)}-dimensional hidden vector to ${fmtInt(arch.dims.vocab)} logits, one per vocabulary token.${tied}`;
+    },
+  },
+  other: {
+    label: "Other tensors", scope: "global", bucket: "core",
+    match: /./, configKeys: /^$/,
+    explain: (arch) => `Tensors that match no known block name, such as per-layer scalars or extra router state. There are ${arch.globals.other.length} global groups here; see each layer for the rest.`,
+  },
+};
+
+export const PART_IDS = Object.keys(PARTS);
+const idsOf = (scope) => PART_IDS.filter((id) => PARTS[id].scope === scope);
+export const LAYER_PARTS = [...idsOf("layer"), "other"]; // unmatched tensors inside a layer land in "other"
+export const GLOBAL_PARTS = idsOf("global");
+
+/** Which part a tensor name belongs to, and its decoder layer index (null for globals). */
+export function classify(name) {
+  const side = PART_IDS.find((id) => PARTS[id].side && PARTS[id].match.test(name));
+  if (side) return { part: side, layer: null };
+  const found = name.match(LAYER_RE);
+  const layer = found ? Number(found[1]) : null;
+  const scope = layer === null ? "global" : "layer";
+  const part = PART_IDS.find((id) => PARTS[id].scope === scope && !PARTS[id].side && PARTS[id].match.test(name));
+  return { part: part ?? "other", layer };
+}
+
+// ---------- tensors ----------
+
+/** layers.3.mlp.experts.7.w -> layers.N.mlp.experts.N.w; leaves conv1d/fc1 alone. */
+export const collapse = (name) => name.replace(/(?<=[._])\d+(?=\.)/g, "N");
+
+const prod = (shape) => shape.reduce((a, b) => a * b, 1);
+
+function groupTensors(entries) {
+  const groups = new Map();
+  for (const [pattern, shape] of entries) {
+    const shapes = groups.get(pattern) ?? new Map();
+    const key = shape.join("x");
+    shapes.set(key, { shape, count: (shapes.get(key)?.count ?? 0) + 1 });
+    groups.set(pattern, shapes);
+  }
+  return [...groups.keys()].sort().map((pattern) => {
+    const shapes = [...groups.get(pattern).values()].sort((a, b) => b.count - a.count);
+    return { pattern, shapes, params: shapes.reduce((s, x) => s + prod(x.shape) * x.count, 0) };
+  });
+}
+
+const emptyBuckets = (ids) => Object.fromEntries(ids.map((id) => [id, []]));
+
+/** One pass over all tensors: classify, bucket, and count params. */
+function scanTensors(tensors, nLayers) {
+  const layers = Array.from({ length: nLayers }, () => ({ parts: emptyBuckets(LAYER_PARTS), moe: false }));
+  const globals = emptyBuckets(GLOBAL_PARTS);
+  const byPart = { core: 0, embedding: 0, mtp: 0, vision: 0 };
+  let routed = 0;
+  for (const [name, { shape }] of tensors) {
+    const found = classify(name);
+    const inLayer = found.layer !== null && found.layer < nLayers;
+    const part = inLayer || found.layer === null ? found.part : "other";
+    const n = prod(shape);
+    byPart[PARTS[part].bucket] += n;
+    if (PARTS[part].bucket === "core" && name.includes(".experts.") && !name.includes("shared")) routed += n;
+    if (inLayer) {
+      layers[found.layer].parts[part].push([collapse(name.replace(LAYER_PREFIX_RE, "")), shape]);
+      layers[found.layer].moe ||= MOE_EVIDENCE.test(name);
+    } else {
+      globals[part].push([collapse(name), shape]);
+    }
+  }
+  return { layers, globals, byPart, routed };
+}
+
+const mapValues = (obj, fn) => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, fn(v)]));
+
+export const totalParams = (arch) => Object.values(arch.params.byPart).reduce((a, b) => a + b, 0);
+
+// ---------- config ----------
+
+const firstInt = (cfg, keys) => keys.map((k) => cfg[k]).find(Number.isInteger) ?? null;
+
+function dimsOf(cfg) {
+  const heads = cfg.num_attention_heads;
+  return {
+    vocab: cfg.vocab_size, hidden: cfg.hidden_size, layers: cfg.num_hidden_layers, heads,
+    kvHeads: cfg.num_key_value_heads || heads,
+    headDim: cfg.head_dim || Math.floor(cfg.hidden_size / heads),
+    context: cfg.max_position_embeddings ?? null,
+    ffnDim: cfg.intermediate_size ?? null,
+    act: String(cfg.hidden_act ?? "silu"),
+  };
+}
+
+function layerTypesOf(cfg, n) {
+  if (Array.isArray(cfg.layer_types)) return Array.from({ length: n }, (_, i) => String(cfg.layer_types[i] ?? "full_attention"));
+  if (Array.isArray(cfg.gqa_layers)) {
+    const full = new Set(cfg.gqa_layers); // Solar Open2: the other layers are linear attention
+    return Array.from({ length: n }, (_, i) => (full.has(i) ? "full_attention" : "linear_attention"));
+  }
+  return Array.from({ length: n }, () => "full_attention");
+}
+
+function moeOf(cfg) {
+  const experts = firstInt(cfg, EXPERT_COUNT_KEYS);
+  const topK = firstInt(cfg, EXPERT_TOPK_KEYS);
+  if (!experts || !topK) return null;
+  const shared = firstInt(cfg, ["n_shared_experts", "num_shared_experts"]) ?? (cfg.shared_expert_intermediate_size ? 1 : 0);
+  return { experts, topK, shared, expertDim: cfg.moe_intermediate_size ?? null };
+}
+
+function denseFirstOf(cfg) {
+  if (Array.isArray(cfg.mlp_layer_types)) return cfg.mlp_layer_types.filter((t) => t === "dense").length;
+  if (Array.isArray(cfg.mlp_only_layers)) return cfg.mlp_only_layers.length;
+  return firstInt(cfg, ["first_k_dense_replace", "n_dense_first_layers"]) ?? 0;
+}
+
+const attnKindOf = (cfg, { heads, kvHeads }) =>
+  cfg.kv_lora_rank ? "MLA" : kvHeads === heads ? "MHA" : kvHeads === 1 ? "MQA" : "GQA";
+
+function posOf(cfg) {
+  if (cfg.use_rope === false) return "NoPE";
+  return /"partial_rotary_factor":\s*0\./.test(JSON.stringify(cfg)) ? "Partial RoPE" : "RoPE";
+}
+
+/** Smallest p so that types is types[:p] repeated. */
+export function period(types) {
+  const n = types.length;
+  for (let p = 1; p <= n; p++) {
+    if (n % p === 0 && types.every((t, i) => t === types[i % p])) return p;
+  }
+  return 0;
+}
+
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+
+function patternOf(types) {
+  const kinds = [...new Set(types)];
+  if (kinds.length < 2) return null;
+  const counts = kinds.map((k) => types.filter((t) => t === k).length);
+  const g = counts.reduce(gcd);
+  const p = period(types);
+  return { cycle: types.slice(0, p), repeat: types.length / p, ratio: counts.map((c) => c / g).sort((a, b) => b - a).join(":") };
+}
+
+/** norm kind from tensor evidence: a norm bias means LayerNorm. */
+export function normKind(arch) {
+  const withBias = (g) => g.pattern.endsWith(".bias");
+  const first = arch.layers[0]?.tensors;
+  return first && [...first.norm1, ...first.norm2].some(withBias) ? "LayerNorm" : "RMSNorm";
+}
+
+export function buildArch(source) {
+  const cfg = source.config;
+  const dims = dimsOf(cfg);
+  const types = layerTypesOf(cfg, dims.layers);
+  const scan = scanTensors(source.tensors, dims.layers);
+  const moe = moeOf(cfg);
+  const hasTensors = source.tensors.size > 0;
+  const denseFirst = denseFirstOf(cfg);
+  const isMoe = (i) => Boolean(hasTensors ? scan.layers[i].moe : moe && i >= denseFirst);
+  const experts = firstInt(cfg, EXPERT_COUNT_KEYS);
+  const topK = firstInt(cfg, EXPERT_TOPK_KEYS);
+  const active = experts && topK ? scan.byPart.core - scan.routed + Math.floor((scan.routed * topK) / experts) : scan.byPart.core;
+  const adapter = source.baseOf?.adapterRepo ?? source.repo;
+  return {
+    repo: source.repo,
+    title: adapter.split("/").pop(),
+    dims,
+    attn: attnKindOf(cfg, dims),
+    pos: posOf(cfg),
+    moe,
+    slidingWindow: cfg.use_sliding_window === false ? null : cfg.sliding_window ?? null,
+    loops: cfg.num_loops || 1,
+    params: { byPart: scan.byPart, activeCore: active },
+    layers: types.map((attnType, index) => ({
+      index, attnType, mlpType: isMoe(index) ? "moe" : "dense",
+      tensors: mapValues(scan.layers[index].parts, groupTensors),
+    })),
+    globals: mapValues(scan.globals, groupTensors),
+    pattern: patternOf(types),
+  };
+}
+
+// ---------- config display ----------
+
+/** Long lists and dicts shortened, like inspect_arch's summarize. */
+export function summarize(value) {
+  if (Array.isArray(value) && value.length > LONG_LIST) {
+    const counts = new Map();
+    value.forEach((v) => counts.set(String(v), (counts.get(String(v)) ?? 0) + 1));
+    const kinds = [...counts].map(([k, n]) => `${k}×${n}`).join(", ");
+    return `${value.length} items (${kinds}); first 4: ${JSON.stringify(value.slice(0, 4))}`;
+  }
+  if (value !== null && typeof value === "object") {
+    const text = JSON.stringify(value);
+    return text.length < LONG_DICT ? text : `${text.slice(0, LONG_DICT)}…`;
+  }
+  return String(value);
+}
+
+/** [key, summarized value] for config keys the part cares about. Vision keys live outside text_config. */
+export function configEntries(source, partId) {
+  const { text_config: _unused, ...top } = source.rawConfig;
+  const merged = { ...top, ...source.config };
+  return Object.entries(merged)
+    .filter(([key]) => PARTS[partId].configKeys.test(key))
+    .map(([key, value]) => [key, summarize(value)]);
+}
