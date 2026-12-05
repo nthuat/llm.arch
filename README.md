@@ -59,3 +59,7 @@ python3 arch_svg.py poolside/Laguna-S-2.1 --title "Laguna S 2.1 (118B-A8B)"   # 
 - Only the `main` revision is read.
 - The diagram draws a standard pre-norm decoder block. Hyper-connections, n-gram embeddings, differential attention and sparse-attention indexers show up in the tensor tables but are not drawn.
 - A feed-forward block is drawn as gated (SwiGLU-style) even for models with a plain GELU MLP.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
