@@ -218,3 +218,13 @@ describe("formatters", () => {
     assert.equal(fmtFlops(18.17e9), "18.17 GFLOP");
   });
 });
+
+describe("KV cache with a global-every-n sliding pattern", () => {
+  const config = { ...BASE, num_hidden_layers: 8, global_attention_every_n_layers: 4, local_attention_window: 4 };
+  const m = model(config, {});
+  it("caps sliding layers at the window and lets global layers grow", () => {
+    const totals = modelTotals(m.arch, m.config, { position: 10 });
+    assert.equal(totals.kvPerToken, 8 * 128);
+    assert.equal(totals.kvAtPosition, 2 * 10 * 128 + 6 * 4 * 128);
+  });
+});

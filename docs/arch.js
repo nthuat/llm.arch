@@ -250,7 +250,22 @@ function layerTypesOf(cfg, n) {
     const full = new Set(cfg.gqa_layers); // Solar Open2: the other layers are linear attention
     return Array.from({ length: n }, (_, i) => (full.has(i) ? "full_attention" : "linear_attention"));
   }
-  return Array.from({ length: n }, () => "full_attention");
+  const isFull = globalLayerRule(cfg);
+  return Array.from({ length: n }, (_, i) => (isFull(i) ? "full_attention" : "sliding_attention"));
+}
+
+const positiveInt = (v) => Number.isInteger(v) && v > 0;
+
+/** Configs that encode the sliding/global mix as a rule instead of a layer_types list. */
+function globalLayerRule(cfg) {
+  if (positiveInt(cfg.global_attention_every_n_layers)) { // Ergo: every n-th layer, counting from 1
+    return (i) => (i + 1) % cfg.global_attention_every_n_layers === 0;
+  }
+  const interleaved = cfg.use_sliding_window && cfg.sliding_window_pattern === "interleave";
+  if (interleaved && positiveInt(cfg.sliding_window_period)) { // Motif: layers at multiples of the period
+    return (i) => i % cfg.sliding_window_period === 0;
+  }
+  return () => true;
 }
 
 function moeOf(cfg) {
@@ -322,7 +337,7 @@ export function buildArch(source) {
     attn: attnKindOf(cfg, dims),
     pos: posOf(cfg),
     moe,
-    slidingWindow: cfg.use_sliding_window === false ? null : cfg.sliding_window ?? null,
+    slidingWindow: cfg.use_sliding_window === false ? null : cfg.sliding_window ?? cfg.local_attention_window ?? null,
     loops: cfg.num_loops || 1,
     params: { byPart: scan.byPart, activeCore: active },
     layers: types.map((attnType, index) => ({

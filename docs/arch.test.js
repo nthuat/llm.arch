@@ -317,3 +317,22 @@ describe("fetchModel against a fake Hugging Face", () => {
     await assert.rejects(fetchModel("org/full"), (e) => e.kind === "bad_data");
   });
 });
+
+describe("sliding-window layer patterns without layer_types", () => {
+  const types = (extra) => buildArch(source({ ...BASE, num_hidden_layers: 8, ...extra })).layers.map((l) => l.attnType);
+  const full = (list) => list.flatMap((t, i) => (t === "full_attention" ? [i] : []));
+
+  it("global_attention_every_n_layers makes every n-th layer global, counting from 1 (Ergo)", () => {
+    const list = types({ global_attention_every_n_layers: 4, local_attention_window: 512 });
+    assert.deepEqual(full(list), [3, 7]);
+    assert.equal(list.filter((t) => t === "sliding_attention").length, 6);
+  });
+  it("reads the window from local_attention_window when sliding_window is absent", () => {
+    const arch = buildArch(source({ ...BASE, global_attention_every_n_layers: 4, local_attention_window: 512 }));
+    assert.equal(arch.slidingWindow, 512);
+  });
+  it("interleave with a period makes layers at multiples of the period global (Motif)", () => {
+    const list = types({ use_sliding_window: true, sliding_window: 128, sliding_window_pattern: "interleave", sliding_window_period: 4 });
+    assert.deepEqual(full(list), [0, 4]);
+  });
+});
