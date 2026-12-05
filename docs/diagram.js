@@ -11,17 +11,26 @@ const PALETTE = [
 const SANS = "Helvetica, Arial, sans-serif";
 const MONO = "Menlo, Consolas, monospace";
 // LIGHT is the exported paper. NIGHT is the on-page skin. Same geometry, different inks.
+const LIGHT = {
+  night: false, sans: SANS, mono: MONO, paper: "#fff", ink: "#111", sub: "#666", wire: "#333", rule: "#999",
+  box: "#fff", boxStroke: "#555", soft: "#e8e8e8", shell: "#dedede", shellStroke: "#999", dash: "#777",
+  attn: { fill: "#555", stroke: "#333", color: "#fff" }, panel: "#efefef", moePanel: "#fff", badge: "#222", accent: "#e11d48",
+};
+// Tokens beyond the paper's: `hot`..`faint` and `mark` are read by the page skins only. `mark` is the page's "current" colour.
 const THEMES = {
-  light: {
-    night: false, sans: SANS, mono: MONO, paper: "#fff", ink: "#111", sub: "#666", wire: "#333", rule: "#999",
-    box: "#fff", boxStroke: "#555", soft: "#e8e8e8", shell: "#dedede", shellStroke: "#999", dash: "#777",
-    attn: { fill: "#555", stroke: "#333", color: "#fff" }, panel: "#efefef", moePanel: "#fff", badge: "#222", accent: "#e11d48",
-  },
+  light: LIGHT,
   night: {
     night: true, sans: `'Space Grotesk', ${SANS}`, mono: `'JetBrains Mono', ${MONO}`, paper: "#0b0d15", ink: "#e9ebf5", sub: "#8d93aa", wire: "#8990aa", rule: "#39405a",
     box: "#161a28", boxStroke: "#5b6382", soft: "#222840", shell: "#10131e", shellStroke: "#2a3048", dash: "#5b6382",
     attn: { fill: "#2a3050", stroke: "#8990aa", color: "#fff" }, panel: "#10131e", moePanel: "#10131e", badge: "#3a4160", accent: "#ffc53d",
     hot: "#ffc53d", trail: "#9fb0ff", dim: "#333a54", faint: "#5d6480",
+    hotSoft: "rgba(255,197,61,0.16)", hotWash: "rgba(255,197,61,0.25)", onHot: "#fff", tokenRing: "#fff", mark: "#ffc53d",
+  },
+  // The light page: the paper's inks, the page's fonts, and the page's amber turned dark enough to read on white.
+  day: {
+    ...LIGHT, sans: `'Space Grotesk', ${SANS}`, mono: `'JetBrains Mono', ${MONO}`, shell: "#eef0f7", shellStroke: "#b7bdd0",
+    accent: "#a24a08", hot: "#a24a08", trail: "#4352c8", dim: "#7d849c", faint: "#646a82",
+    hotSoft: "rgba(217,119,6,0.12)", hotWash: "rgba(217,119,6,0.22)", onHot: "#111", tokenRing: "#fff", mark: "#a24a08",
   },
 };
 // The theme of the render in progress. Set once at the top of each exported render, read by the primitives.
@@ -225,8 +234,8 @@ function patternPanel({ x, y: head }, { arch, layer, dark }) {
   const total = kinds.map((k) => `${layers.filter((l) => l.attnType === k).length}× ${typeLabel(k, attn, arch)}`).join("   ");
   const top = head + 28;
   const width = Math.max(300, Math.ceil(Math.max(...rows.map((r) => r.length)) * 7.3) + 16);
-  // Night: the page's amber "current" colour. Light export: the model's own hue, so the mark does not read as an error.
-  const mark = T.night ? T.accent : dark;
+  // The page skins mark the layer in the page's "current" colour. The light export uses the model's own hue, so the mark does not read as an error.
+  const mark = T.mark ?? dark;
   return [
     `<rect x="${x - 8}" y="${top + hot * 15 - 12}" width="${width}" height="17" rx="4" fill="${mark}" fill-opacity="0.14" stroke="${mark}"/>`,
     txt(x + width, top + hot * 15, `← layer ${layer.index}`, 12, "start", mark, "bold"),
@@ -257,7 +266,7 @@ function heading(arch, title, hue) {
 
 /**
  * The static architecture diagram, and the only thing the downloads use.
- * `layer` is a decoder layer index, `part` a PARTS id to outline (or null), `theme` "light" (the export) or "night" (the page).
+ * `layer` is a decoder layer index, `part` a PARTS id to outline (or null), `theme` "light" (the export), or "night" or "day" (the page).
  */
 /** `strip`: the page shows a layer strip beside the diagram, so the layer-pattern panel is left out. */
 export function renderSvg(arch, { layer = 0, part = null, title, theme = "light", strip = false } = {}) {
@@ -279,20 +288,20 @@ export function renderSvg(arch, { layer = 0, part = null, title, theme = "light"
     + `<rect width="${p.width}" height="${p.height}" fill="${T.paper}"/>${body}</svg>`;
 }
 
-/** The pieces the step-through view composes around its stage: the night theme, the model hue, and the column without callouts. */
-export function columnParts(arch, { layer = 0, title } = {}) {
-  T = THEMES.night;
+/** The pieces the step-through view composes around its stage: the page theme, the model hue, and the column without callouts. */
+export function columnParts(arch, { layer = 0, title, theme = "night" } = {}) {
+  T = THEMES[theme];
   const hue = hueOf(arch);
   const p = place(layoutOf(arch, layer));
   return { theme: T, hue, defs: defs(hue), heading: heading(arch, title, hue), column: modelColumn(p, hue.em, null) + sideModules(p, null) };
 }
 
 /**
- * A picture of one layer's decoder block for a design card or a hover preview: the night diagram cropped
+ * A picture of one layer's decoder block for a design card or a hover preview: the page diagram cropped
  * to the block and its side boxes, with the callouts, insets and heading left out.
  */
-export function thumbnailSvg(arch, layer) {
-  T = THEMES.night;
+export function thumbnailSvg(arch, layer, theme = "night") {
+  T = THEMES[theme];
   const hue = hueOf(arch);
   const layout = layoutOf(arch, layer, PAINTERS);
   const p = place({ ...layout, insets: [], callouts: [], modules: [] });

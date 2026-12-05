@@ -14,11 +14,12 @@ const EXAMPLES = [
   "poolside/Laguna-S-2.1", "Nanbeige/Nanbeige4.2-3B", "Qwen/Qwen4-35B-A3B",
   "upstage/Solar-Open2-250B", "Motif-Technologies/Motif-3",
 ];
-// Fixed per attention type so "full attention" reads the same color on every model.
-const KIND_COLORS = {
-  full_attention: "#2f6fb0", sliding_attention: "#d9822b", linear_attention: "#3f9a6c", chunked_attention: "#8a5cb8",
-};
-const OTHER_KIND_COLOR = "#6b7280";
+/** @typedef {"dark" | "light"} PageTheme */
+const DIAGRAM_THEME = { dark: "night", light: "day" };
+const THEME_COLOR = { dark: "#07080d", light: "#f6f7fb" }; // the browser chrome beside the page: keep equal to each theme's --bg
+const THEME_LABEL = { dark: "Switch to light theme", light: "Switch to dark theme" };
+// Fixed per attention type so "full attention" reads the same color on every model. The colors live in index.html as --kind-* per page theme.
+const COLORED_KINDS = new Set(["full_attention", "sliding_attention", "linear_attention", "chunked_attention"]);
 const FIRST_LAYER_STEP = 1; // step 0 is the embedding lookup, before the layer
 
 const $ = (id) => document.getElementById(id);
@@ -35,7 +36,9 @@ let journey = null; // step-mode steps, totals and clamped step index for the cu
 let loadId = 0;
 const narrow = matchMedia("(max-width: 900px)"); // the same breakpoint the stylesheet stacks the page at
 const canHover = matchMedia("(hover: hover)");
-const thumbs = new WeakMap(); // arch -> Map(design key -> thumbnail svg)
+const thumbs = new WeakMap(); // arch -> Map(page theme + design key -> thumbnail svg)
+/** @type {PageTheme} */
+let pageTheme = document.documentElement.dataset.theme === "dark" ? "dark" : "light"; // resolved before first paint by the script in index.html
 
 // ---------- state <-> URL ----------
 
@@ -104,23 +107,24 @@ const effectiveTitle = () => state.title || session.arch.title;
 /** The download: the static diagram on white paper, with no selection and no step state. */
 const exportSvg = () => renderSvg(session.arch, { layer: state.layer, title: effectiveTitle() });
 
-/** What the page shows: the static diagram in the night theme, or the step-through picture while stepping. */
+/** What the page shows: the static diagram in the page's theme, or the step-through picture while stepping. */
 function pageSvg() {
-  const view = { layer: state.layer, title: effectiveTitle() };
-  if (!journey?.steps) return renderSvg(session.arch, { ...view, part: state.part, theme: "night", strip: true });
+  const view = { layer: state.layer, title: effectiveTitle(), theme: DIAGRAM_THEME[pageTheme] };
+  if (!journey?.steps) return renderSvg(session.arch, { ...view, part: state.part, strip: true });
   return renderStepSvg(session.arch, { ...view, steps: journey.steps, idx: journey.idx, pos: state.pos, compact: narrow.matches });
 }
 
-const kindColor = (type) => KIND_COLORS[type] ?? OTHER_KIND_COLOR;
+const kindColor = (type) => `var(--kind-${COLORED_KINDS.has(type) ? type : "other"})`;
 
 /** A design's decoder block as a small picture, drawn once per design. */
 function thumbOf(design) {
   const { arch } = session;
   if (!thumbs.has(arch)) thumbs.set(arch, new Map());
   const cache = thumbs.get(arch);
-  if (!cache.has(design.key)) cache.set(design.key, thumbnailSvg(arch, design.layers[0]));
+  const key = `${pageTheme}/${design.key}`;
+  if (!cache.has(key)) cache.set(key, thumbnailSvg(arch, design.layers[0], DIAGRAM_THEME[pageTheme]));
   const node = h("span", { class: "thumb", "aria-hidden": "true" });
-  node.innerHTML = cache.get(design.key);
+  node.innerHTML = cache.get(key);
   return node;
 }
 
@@ -320,6 +324,28 @@ async function load(input, view) {
   }
 }
 
+// ---------- theme ----------
+
+/** Show `theme` everywhere: the page tokens, the browser chrome, the toggle, and, with a model on screen, the diagram and cards. */
+function applyTheme(theme) {
+  pageTheme = theme;
+  document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name="theme-color"]').content = THEME_COLOR[theme];
+  const toggle = $("theme-toggle");
+  toggle.setAttribute("aria-label", THEME_LABEL[theme]);
+  toggle.title = THEME_LABEL[theme];
+  if (session) render();
+}
+
+function wireTheme() {
+  applyTheme(pageTheme);
+  $("theme-toggle").addEventListener("click", () => {
+    const next = pageTheme === "dark" ? "light" : "dark";
+    try { localStorage.setItem("theme", next); } catch { /* private mode: the choice lasts until reload */ }
+    applyTheme(next);
+  });
+}
+
 // ---------- events ----------
 
 /** In step mode a block click jumps to the first step that runs that block. */
@@ -410,6 +436,7 @@ function init() {
     type: "button", class: "chip", onclick: () => load(repo, { layer: 0, part: null, title: "" }),
   }, repo)));
   wireEvents();
+  wireTheme();
   const initial = readUrl();
   if (initial.model) load(initial.model, initial);
   else document.body.dataset.ready = "1";

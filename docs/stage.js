@@ -36,7 +36,7 @@ function wrap(s, max) {
 }
 
 const tone = (state) => ({
-  active: { stroke: T.hot, ink: "#fff", fill: "rgba(255,197,61,0.16)", label: T.hot, width: 2 },
+  active: { stroke: T.hot, ink: T.onHot, fill: T.hotSoft, label: T.hot, width: 2 },
   done: { stroke: HUE, ink: T.ink, fill: T.box, label: T.sub, width: 1.6 },
   pending: { stroke: T.dim, ink: T.faint, fill: "none", label: T.faint, width: 1.2 },
 })[state];
@@ -497,7 +497,7 @@ function trailOverlay(trail, { cx, blocks, hops, skips }) {
     parts.push(`<path class="wire s-${state}" d="M${cx},${from} V${to}" fill="none" stroke="${ink(state)}" stroke-width="2.6" marker-end="url(#ah-${state})"/>`);
     if (id === "out") continue;
     if (isNode(id)) {
-      parts.push(`<circle cx="${bx}" cy="${by}" r="8" fill="${state === "active" ? "rgba(255,197,61,0.25)" : "none"}" stroke="${ink(state)}" stroke-width="2"/>`);
+      parts.push(`<circle cx="${bx}" cy="${by}" r="8" fill="${state === "active" ? T.hotWash : "none"}" stroke="${ink(state)}" stroke-width="2"/>`);
     } else if (state === "done") {
       parts.push(`<rect x="${bx - w / 2}" y="${by - h / 2}" width="${w}" height="${h}" rx="5" fill="${HUE}" fill-opacity="0.12" stroke="${HUE}" stroke-width="1.6"/>`);
     }
@@ -512,7 +512,7 @@ function trailOverlay(trail, { cx, blocks, hops, skips }) {
     parts.push(
       glow(ring), ring,
       `<circle class="halo" cx="${bx}" cy="${ty}" r="9" fill="${T.hot}" fill-opacity="0.25"/>`,
-      `<circle class="token" cx="${bx}" cy="${ty}" r="4.5" fill="${T.hot}" stroke="#fff" stroke-width="1.2"/>`,
+      `<circle class="token" cx="${bx}" cy="${ty}" r="4.5" fill="${T.hot}" stroke="${T.tokenRing}" stroke-width="1.2"/>`,
     );
   }
   return `<g class="trail" pointer-events="none">${parts.join("")}</g>`;
@@ -533,10 +533,10 @@ function stepDefs() {
 
 /**
  * The step-through picture for steps[idx] of a journey from steps.js.
- * `compact` stacks the stage above the column for a narrow screen. `pos` is the token position the journey was built for.
+ * `theme` is "night" or "day". `compact` stacks the stage above the column for a narrow screen. `pos` is the token position the journey was built for.
  */
-export function renderStepSvg(arch, { layer = 0, title, steps, idx, pos, compact = false }) {
-  const base = columnParts(arch, { layer, title });
+export function renderStepSvg(arch, { layer = 0, title, steps, idx, pos, compact = false, theme = "night" }) {
+  const base = columnParts(arch, { layer, title, theme });
   T = base.theme;
   HUE = T.trail;
   const scene = sceneFor(steps, idx);
