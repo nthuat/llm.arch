@@ -1,7 +1,8 @@
 // UI shell. State {model, layer, part, title, mode, step, pos} is mirrored to the query string so every view is a link.
 import { HfError, fetchModel, parseRepoInput } from "./hf.js";
 import { PARTS, buildArch } from "./arch.js";
-import { renderSvg } from "./diagram.js";
+import { renderSvg, thumbnailSvg } from "./diagram.js";
+import { changes, designOf, designsOf, layerList } from "./designs.js";
 import { kindLegend } from "./effects.js";
 import { renderStepSvg } from "./stage.js";
 import { h, panelNodes } from "./panel.js";
@@ -24,6 +25,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   form: $("form"), input: $("model-input"), chips: $("chips"), progress: $("progress"), error: $("error"),
   notes: $("notes"), main: $("main"), title: $("title-input"), strip: $("strip"), legend: $("legend"),
+  designs: $("designs"), ruler: $("ruler"), preview: $("preview"),
   diagram: $("diagram"), panel: $("panel"), share: $("share-url"), modes: document.querySelectorAll("[data-mode]"),
 };
 
@@ -32,6 +34,8 @@ let session = null; // { source, arch } for state.model
 let journey = null; // step-mode steps, totals and clamped step index for the current render
 let loadId = 0;
 const narrow = matchMedia("(max-width: 900px)"); // the same breakpoint the stylesheet stacks the page at
+const canHover = matchMedia("(hover: hover)");
+const thumbs = new WeakMap(); // arch -> Map(design key -> thumbnail svg)
 
 // ---------- state <-> URL ----------
 
@@ -107,21 +111,118 @@ function pageSvg() {
   return renderStepSvg(session.arch, { ...view, steps: journey.steps, idx: journey.idx, pos: state.pos, compact: narrow.matches });
 }
 
-function renderStrip() {
-  const { layers } = session.arch;
-  const color = (type) => KIND_COLORS[type] ?? OTHER_KIND_COLOR;
-  el.strip.replaceChildren(...layers.map((layer) => h("button", {
+const kindColor = (type) => KIND_COLORS[type] ?? OTHER_KIND_COLOR;
+
+/** A design's decoder block as a small picture, drawn once per design. */
+function thumbOf(design) {
+  const { arch } = session;
+  if (!thumbs.has(arch)) thumbs.set(arch, new Map());
+  const cache = thumbs.get(arch);
+  if (!cache.has(design.key)) cache.set(design.key, thumbnailSvg(arch, design.layers[0]));
+  const node = h("span", { class: "thumb", "aria-hidden": "true" });
+  node.innerHTML = cache.get(design.key);
+  return node;
+}
+
+/** Pick a layer of `design`: the layer on screen if it already draws that design, else the design's first layer. */
+function selectDesign(design) {
+  setState({ layer: design.layers.includes(state.layer) ? state.layer : design.layers[0], step: FIRST_LAYER_STEP });
+}
+
+function designCards(designs) {
+  const total = session.arch.layers.length;
+  if (designs.length === 1) {
+    const [only] = designs;
+    const heading = total === 1 ? "This model has one layer" : `All ${total} layers share one design`;
+    return [h("div", { class: "design single" }, thumbOf(only), h("span", { class: "design-body" },
+      h("strong", {}, heading), h("span", { class: "design-label" }, only.label),
+      h("span", { class: "design-note" }, total === 1 ? "One decoder block." : "Every layer draws the same diagram, so picking another layer changes nothing here.")))];
+  }
+  const current = designOf(session.arch, state.layer);
+  return designs.map((d) => h("button", {
+    type: "button", class: "design", "data-design": d.key, "aria-pressed": String(d === current), onclick: () => selectDesign(d),
+  }, thumbOf(d), h("span", { class: "design-body" },
+    h("strong", {}, d.label),
+    h("span", { class: "design-count" }, `${d.layers.length} layer${d.layers.length === 1 ? "" : "s"} · ${layerList(d.layers)}`),
+    d.traits.length ? h("span", { class: "design-traits" }, d.traits.join(" · ")) : null)));
+}
+
+/** Layer numbers appear at the start of each pattern cycle, or every 5th or 10th layer when there is none. */
+function rulerStep({ layers, pattern }) {
+  if (pattern?.repeat > 1) return pattern.cycle.length;
+  return layers.length <= 40 ? 5 : 10;
+}
+
+const layerName = (layer) => `Layer ${layer.index}, ${layer.attnType.replace(/_/g, " ")}, ${layer.mlpType === "moe" ? "MoE" : "dense"} feed-forward`;
+
+function layerButton(layer, current, extra = {}, ...kids) {
+  return h("button", {
     type: "button", "data-layer": layer.index, "data-moe": String(layer.mlpType === "moe"),
+    "data-sib": String(designOf(session.arch, layer.index) === current),
     "aria-pressed": String(layer.index === state.layer), tabindex: layer.index === state.layer ? "0" : "-1",
-    "aria-label": `Layer ${layer.index}, ${layer.attnType.replace(/_/g, " ")}, ${layer.mlpType === "moe" ? "MoE" : "dense"} feed-forward`,
-    title: `Layer ${layer.index}: ${layer.attnType.replace(/_/g, " ")}, ${layer.mlpType}`,
-    style: `--k:${color(layer.attnType)}`,
-  }, String(layer.index))));
-  const { pattern } = session.arch;
-  const swatches = kindLegend(session.arch).map((k) => h("span", {}, h("i", { style: `--k:${color(k.type)}` }), `${k.name} ×${k.count}`));
-  const cycle = pattern?.repeat > 1 ? h("span", {}, `repeats every ${pattern.cycle.length} layers`) : "";
-  const hasMoe = layers.some((l) => l.mlpType === "moe");
-  el.legend.replaceChildren(...swatches, cycle, hasMoe ? h("span", {}, h("i", { class: "stripe" }), "white bar = MoE feed-forward") : "");
+    "aria-label": layerName(layer), style: `--k:${kindColor(layer.attnType)}`, ...extra,
+  }, ...kids);
+}
+
+function renderLayers() {
+  const { arch } = session;
+  const { layers } = arch;
+  const designs = designsOf(arch);
+  const current = designOf(arch, state.layer);
+  el.designs.replaceChildren(...designCards(designs));
+  // Say what the numbers are and that they can be clicked: bare numbers read like page numbers.
+  const head = () => h("div", { class: "head" }, `Layers 0–${layers.length - 1}`, h("small", {}, "click to view"));
+  el.strip.replaceChildren(head(), ...layers.map((layer) => layerButton(layer, current, {}, String(layer.index))));
+
+  const step = rulerStep(arch);
+  const period = arch.pattern?.repeat > 1 ? arch.pattern.cycle.length : 0;
+  const bars = layers.map((layer) => {
+    const selected = layer.index === state.layer;
+    // A tick number right next to the selected layer's number would collide with it.
+    const numbered = selected || (layer.index % step === 0 && Math.abs(layer.index - state.layer) > 1);
+    const cycleStart = period && layer.index > 0 && layer.index % period === 0;
+    return layerButton(layer, current, cycleStart ? { "data-cycle-start": "" } : {}, h("i", { class: "bar" }),
+      numbered ? h("span", { class: "num" }, String(layer.index)) : null);
+  }).reverse();
+  // Hollow marks dense feed-forward layers, only in models that mix dense and MoE layers.
+  const mixed = new Set(layers.map((l) => l.mlpType)).size > 1;
+  el.ruler.toggleAttribute("data-mixed", mixed);
+  el.strip.toggleAttribute("data-mixed", mixed);
+  el.ruler.style.setProperty("--n", String(layers.length));
+  el.ruler.style.setProperty("--groups", String(period ? layers.length / period : 1));
+  el.ruler.replaceChildren(head(),
+    h("span", { class: "end" }, "output"),
+    h("div", { class: "bars", role: "group", "aria-label": "Decoder layers, bottom to top. Use up and down arrow keys to move." }, ...bars),
+    h("span", { class: "end" }, "input"));
+
+  const swatches = kindLegend(arch).map((k) => h("span", {}, h("i", { style: `--k:${kindColor(k.type)}` }), `${k.name} ×${k.count}`));
+  const cycle = arch.pattern?.repeat > 1 ? h("span", {}, `repeats every ${arch.pattern.cycle.length} layers`) : "";
+  el.legend.replaceChildren(...swatches, cycle, mixed ? h("span", {}, h("i", { class: "hollow" }), "hollow = dense feed-forward") : "");
+}
+
+// ---------- hover preview ----------
+
+function hidePreview() {
+  el.preview.hidden = true;
+}
+
+/** A floating card beside the ruler: the layer's block, its design, and what would change from the layer on screen. */
+function showPreview(index, anchor) {
+  const { arch } = session;
+  const design = designOf(arch, index);
+  const onScreen = index === state.layer;
+  const diff = onScreen ? [] : changes(arch, state.layer, index);
+  let note = `Same design as layer ${state.layer}`;
+  if (onScreen) note = "On screen now";
+  else if (diff.length) note = `vs layer ${state.layer}: ${diff.join(", ")}`;
+  el.preview.replaceChildren(thumbOf(design), h("span", { class: "design-body" },
+    h("strong", {}, `Layer ${index} · ${design.label}`), h("span", { class: "design-note" }, note)));
+  el.preview.hidden = false;
+  const box = anchor.getBoundingClientRect();
+  const left = Math.min(el.ruler.getBoundingClientRect().right + 10, innerWidth - el.preview.offsetWidth - 8);
+  const top = Math.max(8, Math.min(innerHeight - el.preview.offsetHeight - 8, box.top + box.height / 2 - el.preview.offsetHeight / 2));
+  el.preview.style.left = `${Math.max(8, left)}px`;
+  el.preview.style.top = `${top}px`;
 }
 
 function buildJourney() {
@@ -156,7 +257,8 @@ function render(refocus = null) {
   journey = stepping ? buildJourney() : null;
   el.main.hidden = false;
   el.main.dataset.mode = state.mode;
-  renderStrip();
+  renderLayers();
+  hidePreview();
   el.modes.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === state.mode)));
   el.diagram.innerHTML = pageSvg();
   el.panel.replaceChildren(...(stepping ? stepPanel() : panelNodes({
@@ -222,10 +324,11 @@ function moveStep(delta) {
   setState({ step: Math.max(0, Math.min(journey.steps.length - 1, journey.idx + delta)) });
 }
 
-function moveLayer(delta, buttons) {
-  const next = Math.max(0, Math.min(buttons.length - 1, state.layer + delta));
+/** Select the layer `delta` away, then put focus on its button in `container`, which is rebuilt by the render. */
+function moveLayer(delta, container) {
+  const next = Math.max(0, Math.min(session.arch.layers.length - 1, state.layer + delta));
   setState({ layer: next, step: FIRST_LAYER_STEP });
-  el.strip.querySelector(`[data-layer="${next}"]`)?.focus();
+  container.querySelector(`[data-layer="${next}"]`)?.focus();
 }
 
 function wireEvents() {
@@ -244,10 +347,22 @@ function wireEvents() {
       selectPart(part, { refocus: part });
     }
   });
-  el.strip.addEventListener("click", (e) => {
-    const index = e.target.closest("[data-layer]")?.dataset.layer;
-    if (index !== undefined) setState({ layer: Number(index), step: FIRST_LAYER_STEP });
+  for (const group of [el.strip, el.ruler]) {
+    group.addEventListener("click", (e) => {
+      const index = e.target.closest("[data-layer]")?.dataset.layer;
+      if (index === undefined) return;
+      setState({ layer: Number(index), step: FIRST_LAYER_STEP });
+      // The render rebuilt the buttons; keep focus on the clicked layer so the arrow keys carry on from it.
+      group.querySelector(`[data-layer="${index}"]`)?.focus();
+    });
+  }
+  el.ruler.addEventListener("mouseover", (e) => {
+    const button = e.target.closest("[data-layer]");
+    if (!canHover.matches || !button) return hidePreview();
+    showPreview(Number(button.dataset.layer), button);
   });
+  el.ruler.addEventListener("mouseleave", hidePreview);
+  addEventListener("scroll", hidePreview, { passive: true });
   el.modes.forEach((b) => b.addEventListener("click", () => setState({ mode: b.dataset.mode })));
   el.panel.addEventListener("keydown", (e) => {
     const deltas = { ArrowLeft: -1, ArrowRight: 1 };
@@ -255,12 +370,16 @@ function wireEvents() {
     e.preventDefault();
     moveStep(deltas[e.key]);
   });
-  el.strip.addEventListener("keydown", (e) => {
-    const deltas = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity };
-    if (!(e.key in deltas)) return;
-    e.preventDefault();
-    moveLayer(deltas[e.key], el.strip.children);
-  });
+  // The chips run left to right with the layer number; the ruler runs bottom to top.
+  const arrows = [[el.strip, { ArrowLeft: -1, ArrowRight: 1 }], [el.ruler, { ArrowDown: -1, ArrowUp: 1 }]];
+  for (const [group, keys] of arrows) {
+    group.addEventListener("keydown", (e) => {
+      const deltas = { ...keys, Home: -Infinity, End: Infinity };
+      if (!(e.key in deltas)) return;
+      e.preventDefault();
+      moveLayer(deltas[e.key], group);
+    });
+  }
   narrow.addEventListener("change", () => session && render());
   el.title.addEventListener("input", () => {
     const text = el.title.value.trim();

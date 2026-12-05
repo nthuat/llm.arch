@@ -286,3 +286,22 @@ export function columnParts(arch, { layer = 0, title } = {}) {
   const p = place(layoutOf(arch, layer));
   return { theme: T, hue, defs: defs(hue), heading: heading(arch, title, hue), column: modelColumn(p, hue.em, null) + sideModules(p, null) };
 }
+
+/**
+ * A picture of one layer's decoder block for a design card or a hover preview: the night diagram cropped
+ * to the block and its side boxes, with the callouts, insets and heading left out.
+ */
+export function thumbnailSvg(arch, layer) {
+  T = THEMES.night;
+  const hue = hueOf(arch);
+  const layout = layoutOf(arch, layer, PAINTERS);
+  const p = place({ ...layout, insets: [], callouts: [], modules: [] });
+  const pad = 8;
+  const left = Math.min(p.block.x, ...p.sides.map((s) => s.x - s.w / 2)) - pad;
+  const right = p.block.x + p.block.w + pad;
+  const top = p.block.y - pad;
+  const bottom = p.block.y + p.block.h + pad;
+  const [w, h] = [right - left, bottom - top];
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${f1(w)}" height="${f1(h)}" viewBox="${f1(left)} ${f1(top)} ${f1(w)} ${f1(h)}">`
+    + `<defs>${defs(hue)}</defs>${modelColumn(p, hue.em, null)}${sideModules(p, null)}</svg>`;
+}
