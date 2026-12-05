@@ -1,6 +1,7 @@
 // Pure: Arch -> a description of the diagram (layoutOf), and a description -> every coordinate (place).
 // Nothing here draws. Adding a row, a side box or an inset means adding an item to the description; place moves the rest.
 import { fmtInt, normKind, short } from "./arch.js";
+import { applyEffects } from "./effects.js";
 
 export const MAX_ROWS = 8;
 
@@ -16,7 +17,7 @@ export const MAX_ROWS = 8;
  * @property {Waypoint|null} waypoint  the step-through trail stop it stands for
  * @property {number} w
  * @property {number} h
- * @property {"plain"|"soft"|"attn"|"mono"} look
+ * @property {"plain"|"soft"|"attn"|"mono"|"gr"} look
  * @property {boolean} repeated        inside the N× decoder block
  * @property {number} gap
  */
@@ -38,8 +39,13 @@ export const MAX_ROWS = 8;
  * A right-hand panel, stacked top to bottom. `draw(frame, ctx)` returns SVG; frame = { x, y, w, h }, ctx = { arch, layer, dark, anchor }.
  * @typedef {{ id: string, anchor: string|null, w: number, h: number, draw: (frame: object, ctx: object) => string }} Inset
  */
-/** @typedef {{ rows: Row[], sides: Side[], modules: Module[], callouts: Callout[], insets: Inset[], skips: Skip[], block: { label: string } }} Layout */
-/** A residual path from a tap below `from` to the add row `to`; `tap` is the distance under the `from` row. @typedef {{ from: string, to: string, tap: number }} Skip */
+/** @typedef {{ rows: Row[], sides: Side[], modules: Module[], callouts: Callout[], insets: Inset[], skips: Skip[], tags: Tag[], block: { label: string } }} Layout */
+/**
+ * A residual path from a tap below `from` to the add row `to`; `tap` is the distance under the `from` row.
+ * `read`: the residual also feeds an arrow into the right edge of the `from` row (a gated read).
+ * @typedef {{ from: string, to: string, tap: number, read?: boolean }} Skip
+ */
+/** Rotated text along the residual path, centred between the rows `from` and `to`; insets may anchor to it by id. @typedef {{ id: string, from: string, to: string, text: string }} Tag */
 
 const ATTN_LONG = {
   GQA: "Grouped-query\nattention", MHA: "Multi-head\nattention",
@@ -62,7 +68,6 @@ const BLOCK_OUT = 29;
 const BLOCK_IN_TOP = 27;
 const BLOCK_IN_BOTTOM = 59;
 const RES_INSET = 10;
-const SIDE_DX = 185;
 const SIDE_GAP = 1;
 const RIGHT_DX = 160;
 const LEFT_X = 20;
@@ -72,6 +77,15 @@ const PANEL_X = 650;
 const INSET_GAP = 70;
 const INSET_BOTTOM_MARGIN = 35;
 const MODULE_X = 70;
+const SIDE_STACK_GAP = 6;
+const SIDE_EDGE = CX - 185 + 38;
+const TAG_DX = 32;
+const TAG_CHAR = 5.8;
+const INSET_COLUMN_GAP = 40;
+const CALLOUT_GAP = 6;
+const MIN_INSET_COLUMN = 760;
+const INSET_STACK_SLACK = 1.6;
+const CANVAS_MARGIN = 20;
 
 const row = (id, kind, label, part, h, w, gap, extra = {}) => ({
   id, kind, label, part, waypoint: id === "sample" ? null : id, w, h, look: "plain", repeated: false, gap, ...extra,
@@ -135,13 +149,13 @@ export function layoutOf(arch, layerIndex = 0, painters = {}) {
   const insets = [moe
     ? { id: "moe", anchor: "ffn", w: 530, h: 260, draw: paint("moe") }
     : { id: "swiglu", anchor: "ffn", w: 300, h: 260, draw: paint("swiglu") }];
-  if (arch.pattern) insets.push({ id: "pattern", anchor: null, w: 300, h: 28 + (patternRows(arch.pattern.cycle.length) + 1) * 15, draw: paint("pattern") });
+  if (arch.pattern) insets.push({ id: "pattern", anchor: null, w: 400, h: 28 + (patternRows(arch.pattern.cycle.length) + 1) * 15, draw: paint("pattern") });
 
-  return {
-    rows, sides, modules, callouts, insets,
+  return applyEffects({
+    rows, sides, modules, callouts, insets, tags: [],
     skips: [{ from: "norm1", to: "add1", tap: 29 }, { from: "norm2", to: "add2", tap: 19 }],
     block: { label: `${dims.layers}×` },
-  };
+  }, { arch, layer, paint });
 }
 
 /**
@@ -193,10 +207,14 @@ export function place(layout) {
   const rows = layout.rows.map((r) => placed.get(r.id));
   const byId = (id) => placed.get(id);
 
+  // Side boxes on one row stack top to bottom, centred on the row; their right edges line up.
   const sides = layout.sides.map((s) => {
     const a = byId(s.anchor);
-    const x = cx - SIDE_DX;
-    return { ...s, x, y: a.y, arrow: [x + s.w / 2, a.x - a.w / 2 - SIDE_GAP] };
+    const group = layout.sides.filter((o) => o.anchor === s.anchor);
+    const before = group.slice(0, group.indexOf(s)).reduce((sum, o) => sum + o.h + SIDE_STACK_GAP, 0);
+    const total = group.reduce((sum, o) => sum + o.h, 0) + (group.length - 1) * SIDE_STACK_GAP;
+    const y = group.length === 1 ? a.y : a.y - total / 2 + before + s.h / 2;
+    return { ...s, x: SIDE_EDGE - s.w / 2, y, arrow: [SIDE_EDGE, a.x - a.w / 2 - SIDE_GAP] };
   });
   const boxes = new Map([...rows, ...sides].map((b) => [b.id, b]));
 
@@ -217,32 +235,70 @@ export function place(layout) {
     if (c.side === "right") {
       return { ...c, x: rightX, y: a.y + c.dy, leader: [a.x + a.w / 2, a.y, rightX - 5, a.y + c.leaderDy] };
     }
-    return { ...c, x: LEFT_X, y: a.y + c.dy, leader: [LEFT_LEAD_X, a.y + c.leaderDy, a.x, a.y + a.h / 2] };
+    // A side box takes the leader at the middle of its bottom edge; a model row, at the bottom of its left edge.
+    const end = a.kind ? [a.x - a.w / 2, a.y + a.h / 2] : [a.x, a.y + a.h / 2];
+    return { ...c, x: LEFT_X, y: a.y + c.dy, leader: [LEFT_LEAD_X, a.y + c.leaderDy, ...end] };
   });
+  spreadCallouts(callouts);
   const notesBottom = layout.callouts.some((c) => c.note) ? noteTop : 0;
 
-  let stackY = shell.top;
-  const insets = layout.insets.map((s) => {
-    const out = { ...s, x: PANEL_X, y: stackY, anchorRow: s.anchor ? byId(s.anchor) : null };
-    stackY += s.h + INSET_GAP;
-    return out;
+  const tags = (layout.tags ?? []).map((t) => {
+    const from = byId(t.from);
+    const to = byId(t.to);
+    // The label sits just above the lower row, clear of the leader that leaves the feed-forward row.
+    return { ...t, x: resX + TAG_DX, y: Math.max(from.y, to.y) - 12 - (t.text.length * TAG_CHAR) / 2 };
   });
-  const insetsBottom = insets.length ? stackY - INSET_GAP + INSET_BOTTOM_MARGIN : 0;
+  const anchors = new Map([...boxes, ...tags.map((t) => [t.id, { x: t.x, y: t.y, w: 12, h: 0 }])]);
+
+  // Insets stack in the order of their anchor rows, top to bottom, so their leaders cannot cross.
+  // A stack that would run well past the model column continues in a second column to its right.
+  // The limit is generous: a taller canvas keeps the page's scale steady as the selected layer changes; a wider one shrinks it.
+  const anchorY = (s) => (s.anchor ? anchors.get(s.anchor).y : Infinity);
+  const ranked = layout.insets.map((s, i) => [s, i]).sort(([a, i], [b, j]) => anchorY(a) - anchorY(b) || i - j).map(([s]) => s);
+  const limit = Math.max(columnHeight, shell.top + MIN_INSET_COLUMN) * INSET_STACK_SLACK;
+  const insets = [];
+  let colX = PANEL_X;
+  let colW = 0;
+  let bottom = shell.top;
+  let prev = null;
+  let insetsBottom = 0;
+  for (const s of ranked) {
+    const gap = prev ? Math.min(prev.gap ?? INSET_GAP, s.gap ?? INSET_GAP) : 0;
+    if (prev && bottom + gap + s.h > limit) {
+      colX += colW + INSET_COLUMN_GAP;
+      colW = 0;
+      bottom = shell.top;
+      prev = null;
+    }
+    const y = prev ? bottom + gap : bottom;
+    insets.push({ ...s, x: colX, y, anchorRow: s.anchor ? anchors.get(s.anchor) : null });
+    colW = Math.max(colW, s.w);
+    bottom = y + s.h;
+    insetsBottom = Math.max(insetsBottom, bottom + INSET_BOTTOM_MARGIN);
+    prev = s;
+  }
   const insetsRight = Math.max(0, ...insets.map((s) => s.x + s.w));
 
   const skips = layout.skips.map((s) => {
     const from = byId(s.from);
     const to = byId(s.to);
-    return { ...s, d: `M${cx},${from.bottom + s.tap} H${resX} V${to.y} H${cx + to.w / 2 + 1}` };
+    const read = s.read ? { read: `M${resX},${from.y} H${cx + from.w / 2 + 1}`, dot: [resX, from.y] } : {};
+    return { ...s, ...read, d: `M${cx},${from.bottom + s.tap} H${resX} V${to.y} H${cx + to.w / 2 + 1}` };
   });
 
   // The hop into each waypoint row runs from the top of the row below it to the bottom of the row.
+  // `links` are the arrows between neighbouring rows. `hops` are the trail's legs: from the previous waypoint row, over any row between.
   const hops = {};
+  const links = [];
   const blocks = {};
+  let belowWaypoint = null;
   layout.rows.forEach((r, i) => {
-    if (!r.waypoint) return;
     const p = byId(r.id);
-    hops[r.waypoint] = [placed.get(layout.rows[i - 1].id).top, p.bottom];
+    if (i) links.push([placed.get(layout.rows[i - 1].id).top, p.bottom]);
+    else belowWaypoint = p;
+    if (!r.waypoint) return;
+    if (belowWaypoint) hops[r.waypoint] = [belowWaypoint.top, p.bottom];
+    belowWaypoint = p;
     // A text row has no box: the trail stops 8px above its baseline.
     blocks[r.waypoint] = r.kind === "text" ? [cx, p.y - 8, 0, 0] : [cx, p.y, r.w, r.h];
   });
@@ -250,10 +306,10 @@ export function place(layout) {
   const blockHeight = block.bottom - block.top;
   return {
     cx, resX,
-    width: Math.max(WIDTH, insetsRight),
+    width: Math.max(WIDTH, insetsRight + (insetsRight > WIDTH ? CANVAS_MARGIN : 0)),
     height: Math.max(columnHeight, insetsBottom, notesBottom),
     columnHeight,
-    rows, sides, modules, callouts, insets, skips, hops, blocks,
+    rows, sides, modules, callouts, insets, skips, tags, links, hops, blocks,
     shell: { x: cx - SHELL_HALF, y: shell.top, w: SHELL_HALF * 2, h: shell.bottom - shell.top },
     block: { ...layout.block, x: cx - BLOCK_HALF, y: block.top, w: BLOCK_HALF * 2, h: blockHeight, labelX: cx - 120, labelY: block.top + blockHeight / 2 },
   };
@@ -263,7 +319,24 @@ export function place(layout) {
 export function columnGeometry(arch, layerIndex = 0) {
   const p = place(layoutOf(arch, layerIndex));
   return {
-    cx: p.cx, resX: p.resX, width: p.width, height: p.columnHeight,
+    cx: p.cx, resX: p.resX, width: WIDTH, height: p.columnHeight,
     blocks: p.blocks, hops: p.hops, skips: Object.fromEntries(p.skips.map((s) => [s.to, s.d])),
   };
+}
+
+/** Push callouts down, in place, where two on the same side would overlap. */
+function spreadCallouts(callouts) {
+  for (const side of ["right", "left"]) {
+    const group = callouts.filter((c) => !c.note && c.side === side).sort((a, b) => a.y - b.y);
+    group.forEach((c, i) => {
+      const prev = group[i - 1];
+      const floor = prev ? prev.y + (prev.lines.length - 1) * prev.size * 1.3 + prev.size + CALLOUT_GAP : -Infinity;
+      if (c.y < floor) {
+        const shift = floor - c.y;
+        c.y += shift;
+        if (c.leader && side === "right") c.leader[3] += shift;
+        if (c.leader && side === "left") c.leader[1] += shift;
+      }
+    });
+  }
 }

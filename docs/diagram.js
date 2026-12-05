@@ -1,5 +1,7 @@
 // Pure: Arch -> SVG string (a Raschka-style architecture sketch). Port of arch_svg.py.
 import { PARTS, fmtInt, fmtParams, short, totalParams } from "./arch.js";
+import { kindName } from "./effects.js";
+import { INSETS } from "./insets.js";
 import { ATTN_TYPE, MAX_ROWS, layoutOf, place } from "./layout.js";
 
 const PALETTE = [
@@ -43,7 +45,7 @@ function hueOf(arch) {
   return { deep, pale, em: T.night ? pale : deep };
 }
 
-const typeLabel = (type, attn) => (type === "full_attention" ? attn : ATTN_TYPE[type] ?? type);
+const typeLabel = (type, attn, arch) => kindName(arch, type) ?? (type === "full_attention" ? attn : ATTN_TYPE[type] ?? type);
 
 // ---------- primitives ----------
 
@@ -54,14 +56,17 @@ export function txt(x, y, s, size = 11, anchor = "middle", color = T.ink, weight
 const linesTxt = (x, y, rows, size = 11, lead = 1.25, ...rest) =>
   rows.map((s, i) => txt(x, y + i * size * lead, s, size, ...rest)).join("");
 
+/** A paper-coloured outline so a dotted leader passing under a label does not strike through it. */
+const HALO = () => ` stroke="${T.paper}" stroke-width="3" stroke-linejoin="round" paint-order="stroke"`;
+
 /** Text with [..] spans in the accent colour. */
-function rich(x, y, s, accent, size = 12) {
+function rich(x, y, s, accent, size = 12, halo = false) {
   const spans = s.split(/\[([^\]]*)\]/).map((p, i) => (i % 2 ? `<tspan fill="${accent}">${esc(p)}</tspan>` : esc(p))).join("");
-  return `<text x="${x}" y="${f1(y)}" font-family="${T.sans}" font-size="${size}" fill="${T.ink}" font-weight="bold">${spans}</text>`;
+  return `<text x="${x}" y="${f1(y)}" font-family="${T.sans}" font-size="${size}" fill="${T.ink}" font-weight="bold"${halo ? HALO() : ""}>${spans}</text>`;
 }
 
-const richLines = (x, y, rows, accent, size = 12, lead = 1.3) =>
-  rows.map((s, i) => rich(x, y + i * size * lead, s, accent, size)).join("");
+const richLines = (x, y, rows, accent, size = 12, lead = 1.3, halo = false) =>
+  rows.map((s, i) => rich(x, y + i * size * lead, s, accent, size, halo)).join("");
 
 function box(cx, cy, w, h, label, { fill = T.box, stroke = T.boxStroke, color = T.ink, size = 10.5, rx = 5, dash = "" } = {}) {
   const rows = label.split("\n");
@@ -105,12 +110,12 @@ const block = (id, selected, cx, cy, w, h, label, opts) =>
 
 // ---------- diagram parts ----------
 
-const LOOKS = { plain: () => ({}), soft: () => ({ fill: T.soft }), attn: () => T.attn };
+const LOOKS = { plain: () => ({}), soft: () => ({ fill: T.soft }), attn: () => T.attn, gr: (em) => ({ color: em }) };
 
-function drawRow(r, sel) {
+function drawRow(r, sel, em) {
   if (r.kind === "add") return node(r.x, r.y);
   if (r.kind === "text") return r.label ? txt(r.x, r.y, r.label, 12, "middle", T.ink, "normal", T.mono) : "";
-  const opts = LOOKS[r.look]();
+  const opts = LOOKS[r.look](em);
   return r.part ? block(r.part, sel, r.x, r.y, r.w, r.h, r.label, opts) : box(r.x, r.y, r.w, r.h, r.label, opts);
 }
 
@@ -119,11 +124,12 @@ function modelColumn(p, dark, sel) {
   return [
     `<rect x="${shell.x}" y="${shell.y}" width="${shell.w}" height="${shell.h}" rx="16" fill="${T.shell}" stroke="${T.shellStroke}"/>`,
     `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="14" fill="url(#block)" stroke="${dark}"/>`,
-    ...[...p.rows].reverse().map((r) => drawRow(r, sel)),
+    ...[...p.rows].reverse().map((r) => drawRow(r, sel, dark)),
     ...p.sides.map((s) => box(s.x, s.y, s.w, s.h, s.label) + path(`M${s.arrow[0]},${s.y} H${s.arrow[1]}`)),
     txt(n.labelX, n.labelY, n.label, 15, "middle", dark, "bold"),
-    ...p.skips.map((k) => path(k.d)),
-    ...Object.values(p.hops).map(([from, to]) => up(p.cx, from, to)),
+    ...p.skips.map((k) => path(k.d) + (k.read ? path(k.read) + `<circle cx="${k.dot[0]}" cy="${k.dot[1]}" r="2.6" fill="${T.wire}"/>` : "")),
+    ...p.links.map(([from, to]) => up(p.cx, from, to)),
+    ...p.tags.map((t) => `<text transform="translate(${t.x},${f1(t.y)}) rotate(-90)" font-family="${T.sans}" font-size="10.5" font-weight="bold" fill="${T.ink}" text-anchor="middle"${HALO()}>${esc(t.text)}</text>`),
   ].join("");
 }
 
@@ -133,9 +139,9 @@ function sideModules(p, sel) {
     + (m.link ? dotted(m.x + m.w / 2, m.y, m.linkTo, m.y) : "")).join("");
 }
 
-function callouts(p, dark) {
+function callouts(p, dark, halo) {
   return p.callouts.map((c) => {
-    const text = richLines(c.x, c.y, c.lines, dark, c.size);
+    const text = richLines(c.x, c.y, c.lines, dark, c.size, 1.3, halo && !c.note);
     if (c.note) return text;
     const lead = dotted(...c.leader);
     return c.side === "right" ? lead + text : text + lead;
@@ -196,6 +202,13 @@ function moePanel({ x, y: t }, { arch, dark, anchor }) {
   ].join("");
 }
 
+/** The layers at cycle position i, numbered from 0 like the layer strip. */
+function cycleLayers(i, p, repeat) {
+  const at = Array.from({ length: repeat }, (_, r) => i + r * p);
+  if (at.length === 1) return `Layer ${at[0]}`;
+  return `Layers ${at.length <= 3 ? at.join(", ") : `${at[0]}, ${at[1]}, …, ${at.at(-1)}`}`;
+}
+
 function patternPanel({ x, y: head }, { arch, layer, dark }) {
   const { pattern, layers, attn } = arch;
   const p = pattern.cycle.length;
@@ -204,15 +217,19 @@ function patternPanel({ x, y: head }, { arch, layer, dark }) {
   const rows = pattern.cycle.slice(0, MAX_ROWS).map((type, i) => {
     const mlpType = i === layer.index % p ? layer.mlpType : layers[steady + i].mlpType;
     const mlp = mlpType === "moe" ? "MoE" : "FFN";
-    return `Layer ${i + 1}: ${typeLabel(type, attn)} → ${mlp}`;
+    return `${cycleLayers(i, p, pattern.repeat)}: ${typeLabel(type, attn, arch)} → ${mlp}`;
   });
   if (p > MAX_ROWS) rows.push("…");
   rows.push(`Repeat ×${pattern.repeat}`);
   const hot = Math.min(layer.index % p, MAX_ROWS);
-  const total = kinds.map((k) => `${layers.filter((l) => l.attnType === k).length}× ${typeLabel(k, attn)}`).join("   ");
+  const total = kinds.map((k) => `${layers.filter((l) => l.attnType === k).length}× ${typeLabel(k, attn, arch)}`).join("   ");
   const top = head + 28;
+  const width = Math.max(300, Math.ceil(Math.max(...rows.map((r) => r.length)) * 7.3) + 16);
+  // Night: the page's amber "current" colour. Light export: the model's own hue, so the mark does not read as an error.
+  const mark = T.night ? T.accent : dark;
   return [
-    `<rect x="${x - 8}" y="${top + hot * 15 - 12}" width="300" height="17" rx="4" fill="${T.accent}" fill-opacity="0.14" stroke="${T.accent}"/>`,
+    `<rect x="${x - 8}" y="${top + hot * 15 - 12}" width="${width}" height="17" rx="4" fill="${mark}" fill-opacity="0.14" stroke="${mark}"/>`,
+    txt(x + width, top + hot * 15, `← layer ${layer.index}`, 12, "start", mark, "bold"),
     txt(x, head, `${pattern.ratio} ratio`, 13, "start", T.ink, "bold", T.mono),
     path(`M${x},${head + 8} H${x + 280}`, { arrow: false, color: T.rule }),
     linesTxt(x, top, rows, 12, 1.25, "start", T.ink, "normal", T.mono),
@@ -220,7 +237,9 @@ function patternPanel({ x, y: head }, { arch, layer, dark }) {
   ].join("");
 }
 
-const PAINTERS = { swiglu: swigluPanel, moe: moePanel, pattern: patternPanel };
+const KIT = { theme: () => T, esc, txt, box, path, dotted, node, up, rich, richLines, linesTxt };
+const mechanismPainters = Object.fromEntries(Object.entries(INSETS).map(([id, inset]) => [id, (frame, ctx) => inset.draw(KIT, frame, ctx)]));
+const PAINTERS = { swiglu: swigluPanel, moe: moePanel, pattern: patternPanel, ...mechanismPainters };
 
 function defs(hue) {
   const stops = T.night
@@ -250,7 +269,7 @@ export function renderSvg(arch, { layer = 0, part = null, title, theme = "light"
     heading(arch, title, hue),
     modelColumn(p, hue.em, part),
     sideModules(p, part),
-    callouts(p, hue.em),
+    callouts(p, hue.em, arch.mechanisms.length > 0),
     ...insets,
   ].join("");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${p.width}" height="${p.height}" viewBox="0 0 ${p.width} ${p.height}">`

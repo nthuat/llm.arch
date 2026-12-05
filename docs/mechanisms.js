@@ -296,7 +296,7 @@ const hyperConnections = entry("hyper_connections", [
         tensors: [HC_GATED, /hyper_connection\.hc_norm\.weight$/],
       };
     },
-    explain: (f) => `The residual stream is kept as ${f.branches} parallel branches. Before each sub-block, a read step RMS-normalises every branch, scales each channel by a learned sigmoid gate (bottleneck rank ${f.bottleneckRank ?? "?"}) and averages the branches into the block input. After it, a write step adds the block output to each branch with one scalar gate per branch, R'_i = R_i + s_i * y, so branches are never mixed with one another.`,
+    explain: (f) => `The residual stream is kept as ${f.branches} parallel branches. Before each sub-block, the input mix RMS-normalises every branch, scales each channel by a learned sigmoid gate (bottleneck rank ${f.bottleneckRank ?? "?"}) and averages the branches into the block input. After it, block_inject adds the block output to each branch with its own scale s_i = 2·sigmoid(·), R'_i = R_i + s_i * y, so branches are never mixed with one another.`,
   },
   {
     name: "Manifold-constrained Hyper-Connections (mHC)", short: "mHC",
