@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildArch } from "./arch.js";
 import { MECHANISMS, detectMechanisms, formatLayers } from "./mechanisms.js";
+import { archOf } from "../fixtures/models.js";
 
 const BASE = {
   vocab_size: 100, hidden_size: 64, num_hidden_layers: 4, num_attention_heads: 4, num_key_value_heads: 2,
@@ -121,6 +122,15 @@ describe("gated_deltanet and kimi_delta_attention", () => {
     assert.deepEqual(m.layers, [0, 1, 2]);
     assert.deepEqual(m.facts, { qkHeads: 2, vHeads: 8, qkHeadDim: 16, vHeadDim: 8, convKernel: 4 });
     assert.deepEqual(m.evidence, ["linear_num_key_heads = 2", "linear_num_value_heads = 8", "linear_key_head_dim = 16", "linear_value_head_dim = 8", "linear_conv_kernel_dim = 4"]);
+  });
+  it("states the decay as the code computes it, exp(−exp(A_log)·softplus(a + dt_bias)), and what q, k, b and z do", () => {
+    const { explain } = only(detect(config, layers(4, gdn)), "gated_deltanet");
+    assert.match(explain, /the state is first multiplied by exp\(−exp\(A_log\)·softplus\(a \+ dt_bias\)\), a decay between 0 and 1\./);
+    assert.doesNotMatch(explain, /exp\(A_log\) times softplus/);
+    assert.match(explain, /q and k are L2-normalised and q is scaled by 1\/√16\./);
+    assert.match(explain, /sigmoid\(b\), the write strength, sets how much of the gap between v and the state's read-out for k is written in\./);
+    assert.match(explain, /RMS-normalised per head and multiplied by SiLU\(z\)/, "Qwen3NextRMSNormGated gates with SiLU");
+    assert.match(only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "gated_deltanet").explain, /multiplied by sigmoid\(z\)/, "Qwen4 reads output_gate_type");
   });
   it("does not fire on the same tensor names under self_attn, which is Kimi Delta Attention", () => {
     const kda = (i) => ({
