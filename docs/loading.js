@@ -7,18 +7,14 @@
  *   | { phase: "draw" }} Progress
  */
 
-export const STEPS = [
-  { id: "lookup", label: "Look up the repo" },
-  { id: "config", label: "Read config.json" },
-  { id: "headers", label: "Read the safetensors headers" },
-  { id: "draw", label: "Draw the diagram" },
-];
+// The labels live in index.html beside each step's markup, so the card shows them before any script runs.
+export const STEPS = ["lookup", "config", "headers", "draw"];
 const ANNOUNCE_EVERY = 0.1; // of the shards, so a 163-shard model is announced about ten times
 
 /** Each step is done, active or waiting, from where the load has got to. @param {Progress} progress */
 export function stepStates(progress) {
-  const active = STEPS.findIndex((s) => s.id === progress.phase);
-  return STEPS.map((s, i) => ({ ...s, state: i < active ? "done" : i === active ? "active" : "waiting" }));
+  const active = STEPS.indexOf(progress.phase);
+  return STEPS.map((id, i) => ({ id, state: i < active ? "done" : i === active ? "active" : "waiting" }));
 }
 
 /** How full the shard bar is, 0 to 1. @param {Progress} progress */

@@ -1,5 +1,5 @@
 // UI shell. State {model, layer, part, title, mode, step, pos} is mirrored to the query string so every view is a link.
-import { announcement } from "./loading.js";
+import { announcement, barFraction, countLabel, stepStates } from "./loading.js";
 import { HfError, fetchConfigOnly, fetchModel, fetchTrending, parseRepoInput } from "./hf.js";
 import { PARTS, buildArch } from "./arch.js";
 import { renderSvg, thumbnailSvg } from "./diagram.js";
@@ -32,6 +32,7 @@ const el = {
   form: $("form"), input: $("model-input"), draw: $("draw"), chips: $("chips"), progress: $("progress"), error: $("error"),
   notes: $("notes"), main: $("main"), title: $("title-input"), strip: $("strip"), legend: $("legend"),
   gallery: $("gallery"), galleryTitle: $("gallery-title"), galleryNote: $("gallery-note"), galleryGrid: $("gallery-grid"),
+  loadSlot: $("load-slot"), loadRepo: $("load-repo"), loadAdapter: $("load-adapter"), loadCount: $("load-count"), loadFill: $("load-fill"),
   designs: $("designs"), ruler: $("ruler"), preview: $("preview"),
   diagram: $("diagram"), panel: $("panel"), share: $("share-url"), modes: document.querySelectorAll("[data-mode]"),
 };
@@ -392,17 +393,46 @@ function syncDraw() {
   el.draw.classList.toggle("quiet", Boolean(session) && el.input.value.trim() === state.model);
 }
 
+/** Show where the load has got to on the card: the step states, the shard bar, and which repo is being read. */
+function drawLoading(progress) {
+  for (const { id, state } of stepStates(progress)) el.loadSlot.querySelector(`[data-step="${id}"]`).dataset.state = state;
+  if (progress.phase !== "draw") {
+    el.loadRepo.textContent = progress.repo;
+    el.loadAdapter.textContent = progress.adapter ? `${progress.adapter} is a LoRA adapter, so this reads its base model.` : "";
+  }
+  el.loadCount.textContent = countLabel(progress);
+  el.loadFill.style.width = `${barFraction(progress) * 100}%`;
+}
+
+/** The card goes over a diagram already on screen, which dims and stops taking input, so the old model is not read as the new one. */
+function showLoading() {
+  const switching = !el.main.hidden;
+  el.loadSlot.classList.add("on");
+  el.loadSlot.classList.toggle("over", switching);
+  el.main.toggleAttribute("inert", switching);
+  el.main.setAttribute("aria-busy", String(switching));
+}
+
+function hideLoading() {
+  el.loadSlot.classList.remove("on", "over");
+  delete document.documentElement.dataset.boot;
+  el.main.removeAttribute("inert");
+  el.main.removeAttribute("aria-busy");
+}
+
 async function load(input, view) {
   const id = ++loadId;
   document.body.dataset.ready = "0";
   el.draw.disabled = true;
   clearMessages();
   el.input.value = input;
+  showLoading();
   try {
     const repo = parseRepoInput(input);
     let last = null;
     const report = (progress) => {
       if (id !== loadId) return;
+      drawLoading(progress);
       const said = announcement(last, progress);
       last = progress;
       if (said) showMessage(el.progress, said);
@@ -432,6 +462,7 @@ async function load(input, view) {
     startGallery();
   } finally {
     if (id === loadId) {
+      hideLoading();
       document.body.dataset.ready = "1";
       el.draw.disabled = false;
       syncDraw();
