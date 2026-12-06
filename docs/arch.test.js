@@ -149,6 +149,34 @@ describe("param breakdown", () => {
   });
 });
 
+describe("MTP layers stored after the decoder layers (DeepSeek-V3, GLM-4.5)", () => {
+  const shapes = {
+    "model.embed_tokens.weight": [10, 4],
+    "lm_head.weight": [10, 4],
+    "model.layers.0.mlp.experts.0.w": [2, 4],
+    "model.layers.0.mlp.experts.1.w": [2, 4],
+    "model.layers.1.embed_tokens.weight": [10, 4],
+    "model.layers.1.shared_head.head.weight": [10, 4],
+    "model.layers.1.shared_head.norm.weight": [4],
+    "model.layers.1.eh_proj.weight": [4, 8],
+    "model.layers.1.enorm.weight": [4],
+    "model.layers.1.hnorm.weight": [4],
+    "model.layers.1.self_attn.q_proj.weight": [4, 4],
+    "model.layers.1.mlp.experts.0.w": [2, 4],
+  };
+  const cfg = { ...BASE, num_hidden_layers: 1, num_nextn_predict_layers: 1, num_experts: 2, num_experts_per_tok: 1 };
+  const arch = buildArch(source(cfg, shapes));
+  it("counts every tensor of the MTP layer as MTP, its embedding and head copies included", () => {
+    assert.deepEqual(arch.params.byPart, { core: 16, embedding: 80, mtp: 40 + 40 + 4 + 32 + 4 + 4 + 16 + 8, vision: 0 });
+    assert.deepEqual(arch.globals.embed.map((g) => g.pattern), ["model.embed_tokens.weight"]);
+    assert.deepEqual(arch.globals.head.map((g) => g.pattern), ["lm_head.weight"]);
+    assert.deepEqual(arch.globals.other, []);
+  });
+  it("leaves the MTP layer out of the active parameters", () => {
+    assert.equal(arch.params.activeCore, 8);
+  });
+});
+
 describe("explanations", () => {
   const text = (arch, part, layer = 0) => PARTS[part].explain(arch, arch.layers[layer]);
   it("GQA states the group size and KV cache saving", () => {

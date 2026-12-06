@@ -61,6 +61,12 @@ describe("the stack", () => {
     assert.ok(STACK_W <= 410);
   });
 
+  it("draws the MTP head for DeepSeek-V3, whose MTP module is stored as layer 61", () => {
+    const deepseek = archOf("deepseek-ai__DeepSeek-V3");
+    assert.match(stackOf(deepseek, 3, T).svg, /data-part="mtp"/);
+    assert.ok(deepseek.globals.mtp.some((g) => g.pattern === "model.layers.N.eh_proj.weight"));
+  });
+
   it("writes a gloss inside the boxes, and none for a thumbnail", () => {
     assert.match(stackOf(qwen4, 3, T).svg, /looks up one vector per token/);
     assert.match(stackOf(qwen4, 3, T).svg, /scores every vocabulary token/);

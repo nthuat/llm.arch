@@ -553,6 +553,72 @@
         },
         "activeCore": 1024
       }
+    },
+    {
+      "name": "an MTP layer stored after the decoder layers is MTP, its embedding and head copies included (DeepSeek-V3, GLM-4.5)",
+      "config": {
+        "num_hidden_layers": 1,
+        "num_nextn_predict_layers": 1
+      },
+      "tensors": {
+        "model.embed_tokens.weight": [
+          "BF16",
+          [
+            1000,
+            32
+          ]
+        ],
+        "lm_head.weight": [
+          "BF16",
+          [
+            1000,
+            32
+          ]
+        ],
+        "model.layers.0.self_attn.q_proj.weight": [
+          "BF16",
+          [
+            32,
+            32
+          ]
+        ],
+        "model.layers.1.embed_tokens.weight": [
+          "BF16",
+          [
+            1000,
+            32
+          ]
+        ],
+        "model.layers.1.shared_head.head.weight": [
+          "BF16",
+          [
+            1000,
+            32
+          ]
+        ],
+        "model.layers.1.eh_proj.weight": [
+          "BF16",
+          [
+            32,
+            64
+          ]
+        ],
+        "model.layers.1.self_attn.q_proj.weight": [
+          "BF16",
+          [
+            32,
+            32
+          ]
+        ]
+      },
+      "expect": {
+        "params": {
+          "core": 1024,
+          "embedding": 64000,
+          "mtp": 67072
+        },
+        "activeCore": 1024
+      }
     }
   ]
 }

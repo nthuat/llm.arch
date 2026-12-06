@@ -7,6 +7,8 @@ const LONG_LIST = 8;
 const LONG_DICT = 200;
 const LAYER_RE = /layers\.(\d+)\./;
 const LAYER_PREFIX_RE = /^.*?layers\.\d+\./;
+// A decoder layer of the main model, by the prefixes vLLM's get_spec_layer_idx_from_weight_name accepts.
+const MAIN_LAYER_RE = /^(?:model\.)?(?:language_model\.)?layers\.(\d+)\./;
 const MOE_EVIDENCE = /\.(experts|moe)\./;
 
 // ---------- formatting ----------
@@ -170,8 +172,19 @@ const idsOf = (scope) => PART_IDS.filter((id) => PARTS[id].scope === scope);
 export const LAYER_PARTS = [...idsOf("layer"), "other"]; // unmatched tensors inside a layer land in "other"
 export const GLOBAL_PARTS = idsOf("global");
 
-/** Which part a tensor name belongs to, and its decoder layer index (null for globals). */
-export function classify(name) {
+/**
+ * The decoder-layer indices [from, to) that hold MTP modules. DeepSeek-V3 and GLM-4.5 store num_nextn_predict_layers of them
+ * right after the main layers, each with its own embedding and head copies: the rule vLLM's get_spec_layer_idx_from_weight_name applies.
+ */
+function mtpLayersOf(cfg) {
+  const count = positiveInt(cfg.num_nextn_predict_layers) ? cfg.num_nextn_predict_layers : 0;
+  return { from: cfg.num_hidden_layers, to: cfg.num_hidden_layers + count };
+}
+
+/** Which part a tensor name belongs to, and its decoder layer index (null for globals). `mtp` is the layer range mtpLayersOf gives. */
+export function classify(name, mtp = { from: 0, to: 0 }) {
+  const main = Number(name.match(MAIN_LAYER_RE)?.[1] ?? -1);
+  if (main >= mtp.from && main < mtp.to) return { part: "mtp", layer: null };
   const side = PART_IDS.find((id) => PARTS[id].side && PARTS[id].match.test(name));
   if (side) return { part: side, layer: null };
   const found = name.match(LAYER_RE);
@@ -241,13 +254,13 @@ function groupTensors(entries) {
 const emptyBuckets = (ids) => Object.fromEntries(ids.map((id) => [id, []]));
 
 /** One pass over all tensors: classify, bucket, and count params. A tied head's stored copy counts 0 params. */
-function scanTensors(tensors, nLayers, quant, tiedHead) {
+function scanTensors(tensors, nLayers, quant, tiedHead, mtp) {
   const layers = Array.from({ length: nLayers }, () => ({ parts: emptyBuckets(LAYER_PARTS), moe: false }));
   const globals = emptyBuckets(GLOBAL_PARTS);
   const byPart = { core: 0, embedding: 0, mtp: 0, vision: 0 };
   let routed = 0;
   for (const [name, tensor] of tensors) {
-    const found = classify(name);
+    const found = classify(name, mtp);
     const inLayer = found.layer !== null && found.layer < nLayers;
     const part = inLayer || found.layer === null ? found.part : "other";
     const stored = tensorSize(name, tensor, quant);
@@ -370,8 +383,9 @@ export function buildArch(source) {
   const quant = quantOf(source.rawConfig);
   // Only an explicit true: many configs omit the key. Qwen2.5 AWQ ships an lm_head copy despite tying.
   const tieFlag = cfg.tie_word_embeddings === true;
-  const tiedHead = tieFlag && [...source.tensors.keys()].some((name) => classify(name).part === "embed");
-  const scan = scanTensors(source.tensors, dims.layers, quant, tiedHead);
+  const mtp = mtpLayersOf(cfg);
+  const tiedHead = tieFlag && [...source.tensors.keys()].some((name) => classify(name, mtp).part === "embed");
+  const scan = scanTensors(source.tensors, dims.layers, quant, tiedHead, mtp);
   const moe = moeOf(cfg);
   const hasTensors = source.tensors.size > 0;
   const denseFirst = denseFirstOf(cfg);

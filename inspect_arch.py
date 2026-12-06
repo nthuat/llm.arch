@@ -21,6 +21,8 @@ SIDE_PARTS = (
     ("vision", re.compile(r"(^|\.)(visual|vision_tower|vision_model)\.")),
     ("embedding", re.compile(r"embed|lm_head")),
 )
+# Layer decoder của model chính, theo các prefix mà get_spec_layer_idx_from_weight_name của vLLM nhận.
+MAIN_LAYER = re.compile(r"^(?:model\.)?(?:language_model\.)?layers\.(\d+)\.")
 LONG_LIST = 8
 LONG_DICT = 200
 DTYPE_BITS = {
@@ -96,7 +98,7 @@ def param_count(name: str, dtype: str, shape: list[int], quant: Quant | None) ->
 
 def param_counts(tensors: Tensors, cfg: dict, quant: Quant | None) -> dict[str, int]:
     """name -> params tính vào tổng. tie_word_embeddings: true mà vẫn lưu lm_head thì head = 0."""
-    embedding = [name for name in tensors if part_of(name) == "embedding"]
+    embedding = [name for name in tensors if part_of(name, cfg) == "embedding"]
     heads = {name for name in embedding if OUTPUT_HEAD.search(name)}
     tied = cfg.get("tie_word_embeddings") is True and any(name not in heads for name in embedding)
     return {
@@ -109,7 +111,12 @@ def first_int(cfg: dict, keys: tuple[str, ...]) -> int | None:
     return next((cfg[k] for k in keys if isinstance(cfg.get(k), int)), None)
 
 
-def part_of(name: str) -> str:
+def part_of(name: str, cfg: dict) -> str:
+    """DeepSeek-V3, GLM-4.5 lưu num_nextn_predict_layers module MTP ngay sau các layer chính, kèm bản embedding và head riêng."""
+    first, count = cfg.get("num_hidden_layers") or 0, cfg.get("num_nextn_predict_layers") or 0
+    layer = MAIN_LAYER.match(name)
+    if layer and first <= int(layer[1]) < first + count:
+        return "mtp"
     return next((part for part, rx in SIDE_PARTS if rx.search(name)), "core")
 
 
@@ -117,7 +124,7 @@ def param_breakdown(tensors: Tensors, cfg: dict, quant: Quant | None) -> tuple[d
     """(params khác 0 theo phần, active/token của core). Active = core - routed + routed * top_k / E."""
     parts, routed = Counter(), 0
     for name, n in param_counts(tensors, cfg, quant).items():
-        part = part_of(name)
+        part = part_of(name, cfg)
         parts[part] += n
         if part == "core" and ".experts." in name and "shared" not in name:
             routed += n
