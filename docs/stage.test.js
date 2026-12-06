@@ -69,6 +69,35 @@ describe("step-through picture of a parallel layer (Phi-2)", () => {
   });
 });
 
+describe("step-through picture of a layer with the n-gram input (Qwen4 layer 1)", () => {
+  const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
+  const journey = stepsFor(qwen4, sourceOf("Qwen__Qwen4-35B-A3B").config, 1, { position: 10 });
+  const draw = (id, compact = false) => renderStepSvg(qwen4, { layer: 1, steps: journey, idx: journey.findIndex((s) => s.id === id), pos: 10, compact });
+  it("draws a different picture for every step, wide and compact, with nothing missing", () => {
+    for (const compact of [false, true]) {
+      const pictures = journey.map((_, idx) => renderStepSvg(qwen4, { layer: 1, steps: journey, idx, pos: 10, compact }));
+      assert.equal(new Set(pictures).size, journey.length);
+      for (const svg of pictures) assert.doesNotMatch(svg, /undefined|NaN|\[object/);
+    }
+  });
+  it("keeps the n-gram box clickable, and writes the step's operations on the stage", () => {
+    assert.ok(draw("norm1").includes('data-part="ngram"'));
+    const step = journey.find((s) => s.id === "ngram");
+    for (const op of step.ops) assert.ok(draw("ngram").includes(op.label), op.label);
+    assert.ok(draw("ngram").includes(step.ops[3].to));
+  });
+  it("lights the route from the token-ids stub into the box and from the box into the add on the streams", () => {
+    const route = columnGeometry(qwen4, 1).hops.ngram[2];
+    assert.ok(draw("ngram").includes(`d="${route}"`));
+    assert.ok(!draw("embed").includes(`d="${route}"`));
+  });
+  it("leaves every other layer's picture as it was, with no n-gram box", () => {
+    const steps0 = stepsFor(qwen4, sourceOf("Qwen__Qwen4-35B-A3B").config, 0, { position: 10 });
+    const svg = renderStepSvg(qwen4, { layer: 0, steps: steps0, idx: 1, pos: 10 });
+    assert.doesNotMatch(svg, /data-part="ngram"|N-gram embedding/);
+  });
+});
+
 describe("feed-forward step", () => {
   const ffnPicture = (id) => {
     const arch = archOf(id);

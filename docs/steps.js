@@ -1,6 +1,7 @@
 // Pure domain: (Arch, config, layer, position) -> the journey of one token through the model. No DOM.
 // Flow registries pick the step builders per layer, so the UI never branches on attention or MLP kind.
-import { DEFAULT_BYTES, addInputs, fmtBytes, fmtInt, gatedFfn, isRouted, normKind, trim } from "./arch.js";
+import { DEFAULT_BYTES, addInputs, fmtBytes, fmtInt, fmtParams, gatedFfn, isRouted, normKind, trim } from "./arch.js";
+import { blockAt, mechanismAt } from "./looks.js";
 
 export const DEFAULT_POSITION = 4096;
 const KV_BYTES = 2; // KV cache and recurrent state, assumed bf16 at runtime
@@ -335,6 +336,32 @@ function expertsStep(ctx) {
   });
 }
 
+// ---------- the n-gram input ----------
+
+/** The n-gram embedding module at the start of a layer: hashed table lookups gated per stream by the module's projections, smoothed by a conv, and added to every stream. */
+function ngramStep(ctx) {
+  const { arch, hidden: h, tl } = ctx;
+  const f = mechanismAt(arch, ctx.layer.index, "ngram_embedding")?.facts ?? {};
+  const w = weights(tl.ngram);
+  const lookups = Number.isInteger(f.ngramSize) && Number.isInteger(f.hashHeadsPerOrder) ? (f.ngramSize - 1) * f.hashHeadsPerOrder : null;
+  const width = Number.isInteger(f.embedDim) ? f.embedDim : null;
+  const key = firstShape(tl.ngram, /(^|[._])key_proj\.weight$/);
+  const streams = mechanismAt(arch, ctx.layer.index, "hyper_connections")?.facts.branches ?? (key && width ? key[0] / h : null);
+  const row = width && lookups ? Math.round(width * bytesPerParam(match(arch.globals.embed, /ngram_embedding/))) : 0;
+  const e = width ? vec("e", width) : "e";
+  const all = streams ? `${streams} × ${h}` : `streams × ${h}`;
+  return step({
+    id: "ngram", part: "ngram", title: "N-gram embedding added to the streams", ...matmul(w), bytesRead: w.bytes + row, approx: w.estimated,
+    ops: [
+      { label: "hash and look up", from: `token ids t${f.ngramSize ? ` back to t−${f.ngramSize - 1}` : " and the ones before"}`, to: `${e}${lookups ? ` = ${lookups} rows × ${width / lookups}` : ""}` },
+      { label: "value_proj, key_proj", from: e, to: `value [${h}], keys [${all}]` },
+      { label: "gate, then conv", from: `keys against the streams, value`, to: `out [${all}]` },
+      { label: "add to the streams", from: `x [${all}] + out [${all}]`, to: `x [${all}]` },
+    ],
+    note: `Reads ${lookups ? `${lookups} table rows` : "its table rows"}${row ? ` (${fmtBytes(row)})` : ""} at the hashed positions, so the ${f.tableParams ? `${fmtParams(f.tableParams)} values of the ` : ""}table cost nothing beyond those rows. Then it reads ${fmtInt(w.params)} weights (${fmtBytes(w.bytes)}) of projections, norms and the conv, gates the value per stream against that stream, and adds the result to ${streams ? `all ${streams}` : "every"} streams before the layer's first norm.`,
+  });
+}
+
 // ---------- registries ----------
 
 const hcOf = (ctx) => match(ctx.tl.other, HC_RE);
@@ -354,6 +381,7 @@ const sharedNormStep = normStep("norm1", "norm1", "Norm shared by attention and 
 
 /** The step builders of each station of a layer's block, in arch.js BLOCKS. */
 const STATION_STEPS = {
+  ngram: () => [ngramStep],
   norm1: (ctx) => [ctx.arch.block.stations.includes("norm2") ? norm1Step : sharedNormStep],
   attn: (ctx) => ATTN_FLOWS[ctx.flow],
   add1: () => [residualStep("residual1", "attn", "add1", hcOf)],
@@ -397,7 +425,7 @@ function headStep({ arch, hidden: h }) {
 
 function layerSteps(arch, config, layer, t) {
   const ctx = layerCtx(arch, config, layer, t);
-  return arch.block.stations.flatMap((station) => STATION_STEPS[station](ctx)).map((build) => build(ctx)).filter(Boolean);
+  return blockAt(arch, layer.index).stations.flatMap((station) => STATION_STEPS[station](ctx)).map((build) => build(ctx)).filter(Boolean);
 }
 
 /** Full journey for one token: embed, the selected layer, final norm, LM head. */

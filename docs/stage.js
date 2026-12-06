@@ -3,6 +3,7 @@
 // Page only. The downloads use renderSvg in diagram.js, which knows nothing about steps.
 import { addInputs, fmtBytes, fmtInt, gatedFfn } from "./arch.js";
 import { columnParts } from "./diagram.js";
+import { blockAt } from "./looks.js";
 import { sceneFor, trailFor } from "./scene.js";
 import { columnGeometry } from "./stack.js";
 import { esc, f1 } from "./svg.js";
@@ -589,8 +590,9 @@ export function renderStepSvg(arch, { layer = 0, title, steps, idx, pos, compact
   T = base.theme;
   HUE = T.trail;
   const scene = sceneFor(steps, idx);
-  const trail = trailFor(steps[idx], arch.block);
-  const ctx = { arch, steps, idx, pos, layerIndex: arch.layers[layer] ? layer : 0 };
+  const layerIndex = arch.layers[layer] ? layer : 0;
+  const trail = trailFor(steps[idx], blockAt(arch, layerIndex));
+  const ctx = { arch, steps, idx, pos, layerIndex };
   const geo = columnGeometry(arch, layer);
   const column = `<g class="column" opacity="0.85">${base.column}</g>${trailOverlay(trail, geo)}`;
   const [w, h, body] = compact

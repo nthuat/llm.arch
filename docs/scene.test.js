@@ -54,6 +54,31 @@ describe("column trail through a parallel layer", () => {
   });
 });
 
+describe("column trail through a layer that begins with a side input", () => {
+  const WITH = { ...BLOCKS.sequential, stations: ["ngram", ...BLOCKS.sequential.stations] };
+  const START = [{ id: "embed", part: "embed", ops: [] }, { id: "ngram", part: "ngram", ops: [] }, ...DENSE.slice(1)];
+  it("crosses the input after the embedding and before the first norm", () => {
+    const order = Object.keys(trailFor(START[1], WITH).waypoints);
+    assert.deepEqual(order.slice(0, 4), ["tok", "embed", "ngram", "norm1"]);
+    assert.equal(order.length, Object.keys(trailFor(START[1], BLOCKS.sequential).waypoints).length + 1);
+  });
+  it("lights the input while its step runs, with the token behind it done and everything after pending", () => {
+    const { at: where, waypoints, skips } = trailFor(START[1], WITH);
+    assert.equal(where, "ngram");
+    assert.deepEqual([waypoints.tok, waypoints.embed, waypoints.ngram, waypoints.norm1, waypoints.attn], ["done", "done", "active", "pending", "pending"]);
+    assert.deepEqual(skips, { add1: "pending", add2: "pending" });
+    assert.equal(trailFor(START[at(START, "norm1")], WITH).waypoints.ngram, "done");
+  });
+  it("draws it as a one-step chain of its operations, not as part of a circuit", () => {
+    const scene = sceneFor(START, 1);
+    assert.equal(scene.kind, "ops");
+    assert.deepEqual(states(scene), { ngram: "active" });
+  });
+  it("lights nothing for it on a layer without the input", () => {
+    assert.equal(trailFor(START[1], BLOCKS.sequential).at, null);
+  });
+});
+
 describe("scene", () => {
   it("draws all softmax attention steps as one circuit that fills in step by step", () => {
     const scene = sceneFor(DENSE, at(DENSE, "kv_write"));

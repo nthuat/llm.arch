@@ -1,11 +1,11 @@
 // Pure: (steps, index) -> what the diagram lights up for that step. No DOM, no SVG.
 // A step sits at one waypoint of the model column and at one station of a scene, the zoomed circuit of its block.
 
-/** The column's waypoints in the order a token crosses them, bottom to top: the stations of the layer's block (arch.js BLOCKS) between the embedding and the head. */
+/** The column's waypoints in the order a token crosses them, bottom to top: the stations of the layer's block (arch.js BLOCKS, looks.js blockAt) between the embedding and the head. */
 export const waypointsOf = (block) => ["tok", "embed", ...block.stations, "final_norm", "head", "out"];
 
 const WAYPOINT_OF_STEP = { residual1: "add1", residual2: "add2", lm_head: "head" };
-const WAYPOINT_OF_PART = { embed: "embed", norm1: "norm1", attn: "attn", norm2: "norm2", ffn: "ffn", final_norm: "final_norm", head: "head" };
+const WAYPOINT_OF_PART = { embed: "embed", ngram: "ngram", norm1: "norm1", attn: "attn", norm2: "norm2", ffn: "ffn", final_norm: "final_norm", head: "head" };
 
 /** Scene kinds by step id. A step id this table does not know falls back to "ops", a plain chain of its operations. */
 const SCENE_OF_STEP = {

@@ -229,6 +229,46 @@ describe("rotary embeddings", () => {
   });
 });
 
+describe("n-gram embedding at the start of a layer (Qwen4 layer 1)", () => {
+  const qwen4 = { arch: archOf("Qwen__Qwen4-35B-A3B"), config: sourceOf("Qwen__Qwen4-35B-A3B").config };
+  const steps = journey(qwen4, 1);
+  const ngram = byId(steps, "ngram");
+  it("comes right after the embedding and before the first norm, on the layer that holds the module only", () => {
+    assert.deepEqual(ids(steps).slice(0, 3), ["embed", "ngram", "norm1"]);
+    assert.equal(ngram.part, "ngram");
+    for (const layer of [0, 2, 3, 39]) assert.ok(!ids(journey(qwen4, layer)).includes("ngram"), `layer ${layer}`);
+  });
+  it("lists the lookup, the two projections, the gate and conv, and the add on every stream, with the config's numbers", () => {
+    assert.deepEqual(ngram.ops.map((o) => o.label), ["hash and look up", "value_proj, key_proj", "gate, then conv", "add to the streams"]);
+    assert.deepEqual(ngram.ops[0], { label: "hash and look up", from: "token ids t back to t−2", to: "e [2048] = 16 rows × 128" });
+    assert.equal(ngram.ops[1].to, "value [2048], keys [4 × 2048]");
+    assert.equal(ngram.ops[3].to, "x [4 × 2048]");
+  });
+  it("prices the module's own weights at 2 FLOPs each, and the table by the rows it reads, not by its size", () => {
+    const own = 8192 * 2048 + 2048 * 2048 + 8192 * 4 + 3 * 8192; // key_proj, value_proj, conv1d, the three norms
+    assert.equal(ngram.flops, 2 * own);
+    assert.equal(ngram.bytesRead - ngram.flops, 16 * 128 * 2, "16 rows of 128 bf16 values");
+    assert.ok(ngram.bytesRead < 1e8 && !ngram.approx);
+    assert.equal(ngram.kvBytes, 0);
+    assert.match(ngram.note, /16 table rows \(4 KiB\)/);
+    assert.match(ngram.note, /20\.48B values of the table/);
+    assert.match(ngram.note, /all 4 streams before the layer's first norm/);
+  });
+  it("adds the step to the model's totals once, and leaves the other layers' steps alone", () => {
+    const all = qwen4.arch.layers.map((layer) => journey(qwen4, layer.index));
+    const flops = (list) => list.reduce((s, x) => s + x.flops, 0);
+    const edge = flops([all[0][0], all[0].at(-2), all[0].at(-1)]);
+    const sum = all.reduce((s, list) => s + flops(list), 0) - (all.length - 1) * edge;
+    assert.equal(modelTotals(qwen4.arch, qwen4.config, { position: 10 }).flopsPerToken, sum);
+    assert.deepEqual(ids(journey(qwen4, 0)).slice(0, 2), ["embed", "norm1"]);
+  });
+  it("does not throw on the config alone, where the module is not detected", () => {
+    const bare = { arch: archOf("Qwen__Qwen4-35B-A3B", { configOnly: true }), config: qwen4.config };
+    assert.doesNotThrow(() => journey(bare, 1));
+    assert.doesNotMatch(JSON.stringify(journey(bare, 1)), /undefined|NaN/);
+  });
+});
+
 describe("modelTotals", () => {
   it("reproduces 192 KiB of KV per token for 48 layers, 8 KV heads and head dim 128", () => {
     const config = { ...BASE, num_hidden_layers: 48, num_attention_heads: 48, num_key_value_heads: 8, head_dim: 128, hidden_size: 3072 };
