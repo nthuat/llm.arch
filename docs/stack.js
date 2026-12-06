@@ -4,7 +4,7 @@
 import { ffnAct, fmtInt, normKind } from "./arch.js";
 import { collect, looksAt } from "./looks.js";
 import { attnNames, glossOf } from "./names.js";
-import { FONT, THEMES, arrowUp, clickable, esc, f1, kindColor, line, monoW, pill, rect, text, tint, wash } from "./svg.js";
+import { FONT, THEMES, arrowUp, clickable, esc, f1, kindColor, line, monoW, pill, rect, text, tint, wash, wrapRich } from "./svg.js";
 
 /** The column's width, and where its centre line runs. */
 export const COLUMN_W = 376;
@@ -127,9 +127,12 @@ function box(T, { cx = CX, top, w, h, color, title, sub, gloss, strong = false, 
  * @property {number} w
  * @property {number} h
  * @property {string} svg
- * @property {{ cx: number, width: number, height: number, blocks: Record<string, number[]>, hops: Record<string, number[]>, skips: Record<string, string> }} geometry
- *   The step-through contract: blocks[waypoint] = [cx, cy, w, h], hops[waypoint] = [fromY, toY] along x = cx, skips = { add1: pathD, add2: pathD }.
- * @property {Record<"attn" | "ffn" | "norm1", { x: number, y: number, h: number }>} anchors  where a panel's connector leaves the part's right edge
+ * @property {{ cx: number, width: number, height: number, blocks: Record<string, number[]>, hops: Record<string, Array<number | string>>, skips: Record<string, string> }} geometry
+ *   The step-through contract, for the waypoints of scene.js waypointsOf(arch.block): blocks[waypoint] = [cx, cy, w, h];
+ *   hops[waypoint] = [fromY, toY] along x = cx, or [fromY, toY, pathD] when the hop leaves the centre line (a lane of a parallel block);
+ *   skips = { [add]: pathD } for each add in arch.block.skips.
+ * @property {Record<"attn" | "ffn" | "norm1", { x: number, y: number, h: number, lead?: number }>} anchors  where a panel's connector leaves
+ *   the part's right edge; with `lead`, it leaves the bottom edge at (x, y) and turns right at y = lead
  */
 
 /**
@@ -186,7 +189,7 @@ function drawStack(arch, layer, T, { glosses, selected, interactive }, bottom) {
   let y = embTop;
   let cBottom = 0;
   if (container) { cBottom = y - 28; svg.push(bun(y, cBottom)); y = cBottom - 18; } else { svg.push(bun(y, y - 28)); y -= 28; }
-  const c = { looks, streams, lines, norm, words, glosses, own, bun, up, mute, h, below: embTop };
+  const c = { looks, streams, lines, norm, words, glosses, part, own, bun, up, mute, h, below: embTop };
   segmentsOf(info.runs, selectedRun).forEach((seg, i) => {
     if (i > 0) { svg.push(bun(y, y - RUN_GAP)); y -= RUN_GAP; }
     if (seg.fold) {
@@ -195,7 +198,7 @@ function drawStack(arch, layer, T, { glosses, selected, interactive }, bottom) {
       svg.push(bun(y, y - 24), rect(CX - w / 2, y - 21, w, 18, { fill: T.paper, stroke: T.hair2, rx: 9 }) + text(T, CX, y - 8.5, label, { size: FONT.label, mono: true, fill: T.quiet, anchor: "middle" }));
       y -= 24;
     } else if (seg.run === selectedRun) {
-      const block = fullBlock(arch, layer, T, { ...c, run: seg.run, b: y });
+      const block = BLOCK_DRAWERS[arch.block.kind](arch, layer, T, { ...c, run: seg.run, b: y });
       svg.push(block.svg);
       Object.assign(geo.blocks, block.blocks);
       Object.assign(geo.hops, block.hops);
@@ -257,19 +260,26 @@ function drawStack(arch, layer, T, { glosses, selected, interactive }, bottom) {
 
 // ---------- one run of blocks ----------
 
+/** What the attention and feed-forward boxes of a layer say, whichever way the block is laid out. */
+function partTexts(arch, layer, looks, T) {
+  const d = arch.dims;
+  const moe = layer.mlpType === "moe" && arch.moe;
+  return {
+    color: kindColor(T, layer.attnType),
+    names: attnNames(arch, layer.attnType),
+    tags: collect(arch, layer.index, "tag"),
+    attnSub: attnSubOf(arch, layer, looks),
+    ffnTitle: moe ? "Mixture of experts" : `Feed-forward · ${ffnAct(arch, layer)}`,
+    ffnSub: moe ? `${arch.moe.experts} experts · top ${arch.moe.topK}${arch.moe.shared ? ` + ${arch.moe.shared} shared` : ""}` : `${fmtInt(d.hidden)} → ${fmtInt(d.ffnDim ?? 0)} → ${fmtInt(d.hidden)}`,
+  };
+}
+
 /** The selected layer's block in full: norm, attention, add, norm, feed-forward, add, with the residual lines around them. */
 function fullBlock(arch, layer, T, c) {
   const { looks, streams, lines, norm, words, glosses, own, bun, up, mute, h, run, b } = c;
-  const d = arch.dims;
-  const color = kindColor(T, layer.attnType);
-  const names = attnNames(arch, layer.attnType);
-  const tags = collect(arch, layer.index, "tag");
+  const { color, names, tags, attnSub, ffnTitle, ffnSub } = partTexts(arch, layer, looks, T);
   const rows = collect(arch, layer.index, "rows");
   const post = (after) => rows.find((r) => r.after === after);
-  const moe = layer.mlpType === "moe" && arch.moe;
-  const attnSub = attnSubOf(arch, layer, looks);
-  const ffnTitle = moe ? "Mixture of experts" : `Feed-forward · ${ffnAct(arch, layer)}`;
-  const ffnSub = moe ? `${arch.moe.experts} experts · top ${arch.moe.topK}${arch.moe.shared ? ` + ${arch.moe.shared} shared` : ""}` : `${fmtInt(d.hidden)} → ${fmtInt(d.ffnDim ?? 0)} → ${fmtInt(d.hidden)}`;
   const readLabel = streams ? `${streams.short} ${streams.read} · ${norm}` : norm;
   const out = [];
   const geo = { blocks: {}, hops: {}, skips: {} };
@@ -344,6 +354,145 @@ function fullBlock(arch, layer, T, c) {
   return { svg: out.join(""), top, ...geo, anchors };
 }
 
+// ---------- a parallel block ----------
+
+const LANE_W = 140;
+const LANE_GAP = 12;
+const LANE_PAD = 6;
+/** The centre of lane -1, left of the centre line, or lane 1, right of it. */
+const laneX = (lane) => CX + (lane * (LANE_W + LANE_GAP)) / 2;
+
+/** Mono text in lines no wider than `width`, with a lone sign such as → or · kept on the line of the word after it. */
+function wrapMono(s, size, width) {
+  const words = [];
+  for (const w of s.split(" ")) {
+    if (words.length && /^[^\p{L}\p{N}]+$/u.test(words.at(-1))) words[words.length - 1] += ` ${w}`;
+    else words.push(w);
+  }
+  const lines = [];
+  for (const w of words) {
+    const last = lines.at(-1);
+    if (last && monoW(`${last} ${w}`, size) <= width) lines[lines.length - 1] = `${last} ${w}`;
+    else lines.push(w);
+  }
+  return lines;
+}
+
+/**
+ * A box of one lane of a parallel block. It says what a full box says, wrapped to the lane's width: the title, the mono sub-label,
+ * the gloss and the mechanism pills, in rows. `h` is what the text needs; `draw` centres it in a box `hh` tall.
+ */
+function laneBox(T, { title, sub, gloss, tags = [], color }) {
+  const inner = LANE_W - 2 * LANE_PAD;
+  const titles = wrapRich(title, 13.5, inner);
+  const subs = wrapMono(sub, FONT.label, inner);
+  const glossLines = gloss ? wrapRich(gloss, FONT.sentence, inner) : [];
+  const rows = [];
+  for (const t of tags) {
+    const w = pill(T, 0, 0, t, color).w;
+    const last = rows.at(-1);
+    if (last && last.w + 6 + w <= inner) Object.assign(last, { tags: [...last.tags, t], w: last.w + 6 + w });
+    else rows.push({ tags: [t], w });
+  }
+  const textH = 19 + (titles.length - 1) * 16 + 16 + (subs.length - 1) * 14 + (glossLines.length ? 18 + (glossLines.length - 1) * 15 : 0);
+  const h = rows.length ? textH + 13 + rows.length * 21 - 4 + 9 : textH + 15;
+  const draw = (cx, top, hh) => {
+    const out = [rect(cx - LANE_W / 2, top, LANE_W, hh, { fill: wash(T, color, 0.1), stroke: tint(color, 0.85), sw: 1.2, rx: 8 })];
+    let y = top + (hh - h) / 2 + 19;
+    titles.forEach((s, i) => out.push(text(T, cx, y + i * 16, s, { size: 13.5, weight: 700, anchor: "middle" })));
+    y += (titles.length - 1) * 16 + 16;
+    subs.forEach((s, i) => out.push(text(T, cx, y + i * 14, s, { size: FONT.label, mono: true, anchor: "middle", fill: T.muted })));
+    y += (subs.length - 1) * 14;
+    if (glossLines.length) {
+      y += 18;
+      glossLines.forEach((s, i) => out.push(text(T, cx, y + i * 15, s, { size: FONT.sentence, anchor: "middle", fill: T.quiet })));
+      y += (glossLines.length - 1) * 15;
+    }
+    rows.forEach((row, r) => {
+      let x = cx - row.w / 2;
+      for (const t of row.tags) { const p = pill(T, x, y + 13 + r * 21, t, color); x += p.w + 6; out.push(p.svg); }
+    });
+    return out.join("");
+  };
+  return { h, draw };
+}
+
+/**
+ * The selected layer's block when attention and the feed-forward block read the same input side by side and one add sums them:
+ * the norm (one shared, or one per lane), the two boxes level, the add, and the skip around them.
+ */
+function parallelBlock(arch, layer, T, c) {
+  const { looks, lines, norm, words, part, own, bun, mute, run, b } = c;
+  const two = arch.block.stations.includes("norm2");
+  const { color, names, tags, attnSub, ffnTitle, ffnSub } = partTexts(arch, layer, looks, T);
+  const boxes = {
+    attn: laneBox(T, { title: names.long, sub: attnSub, gloss: words.attn, tags, color }),
+    ffn: laneBox(T, { title: ffnTitle, sub: ffnSub, gloss: words.ffn, color: T.op.ffn }),
+  };
+  const H = Math.max(boxes.attn.h, boxes.ffn.h);
+  const [xa, xf] = [laneX(-1), laneX(1)];
+  const normW = two ? LANE_W - 16 : NORM_W;
+  const skipX = CX - 158; // further out than a sequential block's skip, to leave the left lane its width
+  const tap = b - 16;
+  const n = { top: b - (two ? 66 : 58), h: 26 };
+  const split = two ? b - 28 : n.top - 16; // where the stream (two norms) or the shared norm's output forks into the lanes
+  const boxBottom = two ? n.top - 22 : split - 18;
+  const boxTop = boxBottom - H;
+  const merge = boxTop - 16;
+  const a = merge - 22;
+  const top = a - 34;
+  const geo = { blocks: {}, hops: {}, skips: {} };
+  const waypoint = (id, cx, cy, w, hh) => { geo.blocks[id] = [cx, cy, w, hh]; };
+  const lane = (x, y1, y2) => line(x, y1, x, y2, T.muted, 1.1) + arrowUp(x, y2, T.muted); // up a lane into a box whose bottom edge is y2
+  const across = (y) => line(xa, y, xf, y, T.muted, 1.1);
+
+  const out = [rect(CX - BLOCK_W / 2, top, BLOCK_W, b - top, { fill: T.panel, stroke: T.hair2, rx: 14 })];
+  if (two) out.push(bun(b, split), across(split), lane(xa, split, n.top + n.h), lane(xf, split, n.top + n.h), lane(xa, n.top, boxBottom), lane(xf, n.top, boxBottom));
+  else out.push(bun(b, n.top + n.h), mute(n.top, split), across(split), lane(xa, split, boxBottom), lane(xf, split, boxBottom));
+  out.push(line(xa, boxTop, xa, merge, T.muted, 1.1), line(xf, boxTop, xf, merge, T.muted, 1.1), across(merge), mute(merge, a + 8));
+  out.push(skip(T, [[lines === 1 ? CX : CX - 4, tap], [skipX, tap], [skipX, a], [CX - 8, a]], lines));
+  out.push(bun(a - 8, top));
+
+  const normAt = two ? [["norm1", xa], ["norm2", xf]] : [["norm1", CX]];
+  for (const [id, x] of normAt) {
+    out.push(part(id, { x: x - normW / 2, y: n.top, w: normW, h: n.h }, box(T, { cx: x, top: n.top, w: normW, h: n.h, color: T.op.norm, title: norm })));
+    waypoint(id, x, n.top + n.h / 2, normW, n.h);
+  }
+  for (const [id, x] of [["attn", xa], ["ffn", xf]]) {
+    out.push(part(id, { x: x - LANE_W / 2, y: boxTop, w: LANE_W, h: H }, boxes[id].draw(x, boxTop, H)));
+    waypoint(id, x, boxTop + H / 2, LANE_W, H);
+  }
+  out.push(add(T, CX, a));
+  waypoint("add2", CX, a, 16, 16);
+  out.push(tab(T, CX - 156, top, [[`${run.count}×`, T.ink, 700], [`  ${runLayers(run)}`, T.quiet]]).svg);
+  const drawnW = monoW(`drawn: layer ${layer.index}`, FONT.label) + 14;
+  out.push(tab(T, CX + 156 - drawnW, top, [["drawn: ", T.quiet], [`layer ${layer.index}`, T.mark, 700]], tint(T.mark, 0.5)).svg);
+
+  // The trail's hops: a hop that leaves the centre line or runs up a lane carries its route.
+  const route = (...pts) => `M${f1(pts[0][0])} ${f1(pts[0][1])}${pts.slice(1).map(([x, y], i) => (x === pts[i][0] ? ` V${f1(y)}` : ` H${f1(x)}`)).join("")}`;
+  if (two) {
+    geo.hops.norm1 = [c.below, n.top + n.h, route([CX, c.below], [CX, split], [xa, split], [xa, n.top + n.h])];
+    geo.hops.attn = [n.top, boxBottom, route([xa, n.top], [xa, boxBottom])];
+    geo.hops.norm2 = [split, n.top + n.h, route([CX, split], [xf, split], [xf, n.top + n.h])];
+    geo.hops.ffn = [n.top, boxBottom, route([xf, n.top], [xf, boxBottom])];
+  } else {
+    geo.hops.norm1 = [c.below, n.top + n.h];
+    geo.hops.attn = [n.top, boxBottom, route([CX, n.top], [CX, split], [xa, split], [xa, boxBottom])];
+    geo.hops.ffn = [n.top, boxBottom, route([CX, n.top], [CX, split], [xf, split], [xf, boxBottom])];
+  }
+  geo.hops.add2 = [boxTop, a + 8, `${route([xf, boxTop], [xf, merge], [CX, merge])} ${route([xa, boxTop], [xa, merge], [CX, merge], [CX, a + 8])}`];
+  geo.skips.add2 = `M${CX} ${f1(tap)} H${skipX} V${f1(a)} H${CX - 8}`;
+  const anchors = {
+    // The attention box sits left of the feed-forward box, so its connector leaves through the bottom edge and turns right below the row.
+    attn: { x: xa + LANE_W / 2 - 14, y: boxBottom, h: 0, lead: boxBottom + (two ? 11 : 9) },
+    ffn: { x: xf + LANE_W / 2, y: boxTop, h: H },
+    norm1: { x: normAt[0][1] + normW / 2, y: n.top, h: n.h },
+  };
+  return { svg: out.join(""), top, ...geo, anchors };
+}
+
+const BLOCK_DRAWERS = { sequential: fullBlock, parallel: parallelBlock };
+
 /** What the attention box says under its title: the head counts, or the state size for a linear layer. */
 function attnSubOf(arch, layer, looks) {
   const d = arch.dims;
@@ -411,7 +560,7 @@ export function columnGeometry(arch, layerIndex = 0) {
   return {
     cx: g.cx + x, width: STEP_W, height: y + stack.h + TOK_TAIL + 16,
     blocks: shift(g.blocks, ([bx, by, w, hh]) => [bx + x, by + y, w, hh]),
-    hops: shift(g.hops, ([from, to]) => [from + y, to + y]),
+    hops: shift(g.hops, ([from, to, route]) => (route === undefined ? [from + y, to + y] : [from + y, to + y, shiftPath(route, x, y)])),
     skips: shift(g.skips, (p) => shiftPath(p, x, y)),
   };
 }

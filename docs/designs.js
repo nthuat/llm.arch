@@ -58,6 +58,8 @@ function attentionName(arch, layer) {
 }
 
 const cache = new WeakMap();
+/** A design's label joins its attention and feed-forward names the way the block joins them: one after the other, or summed side by side. */
+export const LABEL_JOIN = { sequential: "→", parallel: "+" };
 
 /** @returns {Design[]} one per set of layers that draw the same diagram, ordered by first layer */
 export function designsOf(arch) {
@@ -75,7 +77,8 @@ export function designsOf(arch) {
     const varies = (q) => new Set(all.map((g) => q.of(g.profile))).size > 1;
     const traits = QUESTIONS.filter(varies).map((q) => q.trait(q.of(profile), profile)).filter(Boolean);
     const extras = profile.extra.filter((id) => all.some((g) => !g.profile.extra.includes(id))).map((id) => shortOf(arch, id));
-    return { ...d, label: `${attentionName(arch, first)} → ${first.mlpType === "moe" ? "MoE" : "Dense FFN"}`, traits: [...traits, ...extras] };
+    const ffn = first.mlpType === "moe" ? "MoE" : "Dense FFN";
+    return { ...d, label: `${attentionName(arch, first)} ${LABEL_JOIN[arch.block.kind]} ${ffn}`, traits: [...traits, ...extras] };
   });
   cache.set(arch, designs);
   return designs;

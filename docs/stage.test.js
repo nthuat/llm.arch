@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 import { buildArch } from "./arch.js";
 import { renderSvg } from "./diagram.js";
 import { renderStepSvg, scatter } from "./stage.js";
+import { columnGeometry } from "./stack.js";
 import { stepsFor } from "./steps.js";
+import { archOf, sourceOf } from "../fixtures/models.js";
 
 const CONFIG = {
   vocab_size: 100, hidden_size: 64, num_hidden_layers: 1, num_attention_heads: 4, num_key_value_heads: 2,
@@ -44,6 +46,26 @@ describe("step-through picture", () => {
     const odd = [steps[0], { id: "brand_new", part: "attn", title: "New thing", ops: [{ label: "mystery_op", from: "a [1]", to: "b [2]" }] }, steps.at(-1)];
     const svg = renderStepSvg(arch, { layer: 0, steps: odd, idx: 1, pos: 10 });
     assert.ok(svg.includes("mystery_op") && svg.includes("b [2]"));
+  });
+});
+
+describe("step-through picture of a parallel layer (Phi-2)", () => {
+  const phi = archOf("microsoft__phi-2");
+  const journey = stepsFor(phi, sourceOf("microsoft__phi-2").config, 0, { position: 10 });
+  const at = (id) => renderStepSvg(phi, { layer: 0, steps: journey, idx: journey.findIndex((s) => s.id === id), pos: 10 });
+  it("draws a different picture for every step, with nothing missing", () => {
+    const pictures = journey.map((_, idx) => renderStepSvg(phi, { layer: 0, steps: journey, idx, pos: 10 }));
+    assert.equal(new Set(pictures).size, journey.length);
+    for (const svg of pictures) assert.doesNotMatch(svg, /undefined|NaN|\[object/);
+  });
+  it("sends the attention output on to the one add, and brings it into that add beside the feed-forward output", () => {
+    assert.match(at("o_proj"), />to the add after the feed-forward block</);
+    assert.match(at("residual2"), />attention out</);
+    assert.doesNotMatch(at("residual2"), /data-step="residual1"/);
+  });
+  it("lights the route from the shared norm into the attention lane", () => {
+    const route = columnGeometry(phi, 0).hops.attn[2];
+    assert.ok(at("qkv").includes(`d="${route}"`));
   });
 });
 

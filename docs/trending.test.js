@@ -93,6 +93,9 @@ describe("summaryOf", () => {
   it("lists each design with its layer count, by attention name when those differ", () => {
     assert.deepEqual(texts({ designs: [design("Gated DeltaNet → MoE", 30), design("QSA → MoE", 10)] }), ["Gated DeltaNet ×30", "QSA ×10"]);
   });
+  it("reads the attention name of a parallel design too", () => {
+    assert.deepEqual(texts({ designs: [design("MHA + Dense FFN", 3), design("Sliding window + Dense FFN", 9)] }), ["MHA ×3", "Sliding window ×9"]);
+  });
   it("keeps the full label when the attention names alone would collide", () => {
     assert.deepEqual(texts({ designs: [design("GQA → Dense FFN", 3), design("GQA → MoE", 37)] }), ["GQA → Dense FFN ×3", "GQA → MoE ×37"]);
   });

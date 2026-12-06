@@ -1,8 +1,8 @@
 // Pure: (steps, index) -> what the diagram lights up for that step. No DOM, no SVG.
 // A step sits at one waypoint of the model column and at one station of a scene, the zoomed circuit of its block.
 
-/** The column's waypoints in the order a token crosses them, bottom to top. */
-export const WAYPOINTS = ["tok", "embed", "norm1", "attn", "add1", "norm2", "ffn", "add2", "final_norm", "head", "out"];
+/** The column's waypoints in the order a token crosses them, bottom to top: the stations of the layer's block (arch.js BLOCKS) between the embedding and the head. */
+export const waypointsOf = (block) => ["tok", "embed", ...block.stations, "final_norm", "head", "out"];
 
 const WAYPOINT_OF_STEP = { residual1: "add1", residual2: "add2", lm_head: "head" };
 const WAYPOINT_OF_PART = { embed: "embed", norm1: "norm1", attn: "attn", norm2: "norm2", ffn: "ffn", final_norm: "final_norm", head: "head" };
@@ -22,14 +22,16 @@ export const waypointOf = (step) => WAYPOINT_OF_STEP[step.id] ?? WAYPOINT_OF_PAR
 const stateAt = (i, at) => (i < at ? "done" : i === at ? "active" : "pending");
 
 /**
- * The column trail: every waypoint is done, active or pending, and so is each residual skip.
- * A skip branches off below its norm, so it is live as soon as the token is past that branch.
+ * The column trail through a layer of `block`: every waypoint is done, active or pending, in crossing order, and so is each residual skip.
+ * A skip branches off below the station the block names for it, so it is live as soon as the token is past that branch.
  */
-export function trailFor(step) {
-  const at = WAYPOINTS.indexOf(waypointOf(step));
-  const waypoints = Object.fromEntries(WAYPOINTS.map((id, i) => [id, at < 0 ? "pending" : stateAt(i, at)]));
+export function trailFor(step, block) {
+  const order = waypointsOf(block);
+  const at = order.indexOf(waypointOf(step));
+  const waypoints = Object.fromEntries(order.map((id, i) => [id, at < 0 ? "pending" : stateAt(i, at)]));
   const skip = (add, branch) => (waypoints[add] !== "pending" ? waypoints[add] : waypoints[branch] === "pending" ? "pending" : "done");
-  return { at: at < 0 ? null : WAYPOINTS[at], waypoints, skips: { add1: skip("add1", "norm1"), add2: skip("add2", "norm2") } };
+  const skips = Object.fromEntries(Object.entries(block.skips).map(([add, branch]) => [add, skip(add, branch)]));
+  return { at: at < 0 ? null : order[at], waypoints, skips };
 }
 
 /**

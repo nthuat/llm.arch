@@ -16,23 +16,28 @@ const LABEL = 17;
 const add = (T, y) => `<circle cx="${CX}" cy="${f1(y)}" r="${ADD_R}" fill="${T.paper}" stroke="${T.muted}" stroke-width="1.2"/>`
   + line(CX - 3.2, y, CX + 3.2, y, T.muted, 1.2) + line(CX, y - 3.2, CX, y + 3.2, T.muted, 1.2);
 
-const norm = (T, y) => rect(CX - NORM.w / 2, y, NORM.w, NORM.h, { fill: T.paper, stroke: tint(T.muted, 0.7), rx: 5 })
-  + rect(CX - NORM.w / 2, y, NORM.w, NORM.h, { fill: wash(T, T.op.norm, 0.14), rx: 5 });
+const norm = (T, y, x = CX - NORM.w / 2, w = NORM.w) => rect(x, y, w, NORM.h, { fill: T.paper, stroke: tint(T.muted, 0.7), rx: 5 })
+  + rect(x, y, w, NORM.h, { fill: wash(T, T.op.norm, 0.14), rx: 5 });
 
 /** A box in a part's colour with its label centred, in ink: the part's own colour on its own wash would fall short of 4.5:1. The label shrinks to fit a long name. */
-function box(T, y, color, label) {
-  const size = Math.min(LABEL, (BOX.w - 12) / (label.length * 0.6));
-  return rect(BOX.x, y, BOX.w, BOX.h, { fill: T.paper, rx: 9 })
-    + rect(BOX.x, y, BOX.w, BOX.h, { fill: wash(T, color, 0.22), stroke: tint(color, 0.9), sw: 1.5, rx: 9 })
-    + text(T, CX, y + BOX.h / 2 + size * 0.35, label, { size: f1(size), weight: 700, anchor: "middle" });
+function box(T, y, color, label, { x = BOX.x, w = BOX.w } = {}) {
+  const size = Math.min(LABEL, (w - 12) / (label.length * 0.6));
+  return rect(x, y, w, BOX.h, { fill: T.paper, rx: 9 })
+    + rect(x, y, w, BOX.h, { fill: wash(T, color, 0.22), stroke: tint(color, 0.9), sw: 1.5, rx: 9 })
+    + text(T, x + w / 2, y + BOX.h / 2 + size * 0.35, label, { size: f1(size), weight: 700, anchor: "middle" });
 }
 
 /**
- * The icon for layer `layerIndex`. A sandwich norm adds its two post-norms, and hyper-connections draw the residual as parallel lines.
+ * The icon for layer `layerIndex`, laid out the way the layer joins the residual stream (arch.js BLOCKS).
  * @returns {{ w: number, h: number, svg: string }}
  */
 export function iconOf(arch, layerIndex, T) {
   const layer = arch.layers[layerIndex] ?? arch.layers[0];
+  return ICON_DRAWERS[arch.block.kind](arch, layer, T);
+}
+
+/** One block after the other. A sandwich norm adds its two post-norms, and hyper-connections draw the residual as parallel lines. */
+function sequentialIcon(arch, layer, T) {
   const streams = looksAt(arch, layer.index).map(({ m, look, ctx }) => look.streams?.(m, ctx)).find(Boolean);
   const lines = streams ? streams.n ?? 3 : 1;
   const sandwich = collect(arch, layer.index, "rows").length > 0;
@@ -62,3 +67,40 @@ export function iconOf(arch, layerIndex, T) {
   ].join("");
   return { w: ICON_W, h, svg };
 }
+
+const LANE = { w: (BOX.w - 6) / 2, gap: 6 };
+
+/**
+ * Attention and the feed-forward block side by side, both reading the norm below them (or each its own), their outputs merged into one add.
+ * The skip runs up the left; the residual line stops at the norm and starts again at the add, so nothing reads as a path between the boxes.
+ */
+function parallelIcon(arch, layer, T) {
+  const two = arch.block.stations.includes("norm2");
+  const xa = BOX.x + LANE.w / 2;
+  const xf = BOX.x + LANE.w + LANE.gap + LANE.w / 2;
+  const normW = two ? LANE.w - 6 : NORM.w;
+  const add2 = 4 + ADD_R;
+  const merge = add2 + ADD_R + 6;
+  const boxTop = merge + 6;
+  const normTop = boxTop + BOX.h + (two ? 7 : 12);
+  const split = two ? normTop + NORM.h + 6 : boxTop + BOX.h + 6;
+  const h = Math.ceil((two ? split : normTop + NORM.h) + 9);
+  const tap = h - 5;
+  const ink = tint(T.muted, 0.75);
+  const wire = (d) => `<path d="${d}" fill="none" stroke="${ink}" stroke-width="1.4"/>`;
+  const norms = two ? [xa, xf].map((x) => norm(T, normTop, x - normW / 2, normW)) : [norm(T, normTop)];
+  const svg = [
+    line(CX, h, CX, two ? split : normTop + NORM.h, ink, 1.4), line(CX, add2 - ADD_R, CX, 0, ink, 1.4),
+    wire(`M${CX} ${f1(tap)} H8 V${f1(add2)} H${CX - ADD_R}`),
+    wire(two ? `M${f1(xa)} ${f1(normTop)} V${f1(boxTop + BOX.h)} M${f1(xf)} ${f1(normTop)} V${f1(boxTop + BOX.h)} M${f1(xa)} ${f1(normTop + NORM.h)} V${f1(split)} H${f1(xf)} V${f1(normTop + NORM.h)}`
+      : `M${CX} ${f1(normTop)} V${f1(split)} M${f1(xa)} ${f1(boxTop + BOX.h)} V${f1(split)} H${f1(xf)} V${f1(boxTop + BOX.h)}`),
+    wire(`M${f1(xa)} ${f1(boxTop)} V${f1(merge)} H${f1(xf)} V${f1(boxTop)} M${CX} ${f1(merge)} V${f1(add2 + ADD_R)}`),
+    ...norms,
+    box(T, boxTop, kindColor(T, layer.attnType), attnTag(arch, layer.attnType), { x: BOX.x, w: LANE.w }),
+    box(T, boxTop, T.op.ffn, layer.mlpType === "moe" ? "MoE" : "FFN", { x: BOX.x + LANE.w + LANE.gap, w: LANE.w }),
+    add(T, add2),
+  ].join("");
+  return { w: ICON_W, h, svg };
+}
+
+const ICON_DRAWERS = { sequential: sequentialIcon, parallel: parallelIcon };

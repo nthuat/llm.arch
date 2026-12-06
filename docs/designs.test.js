@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { archOf } from "../fixtures/models.js";
+import { BLOCKS } from "./arch.js";
 import { changes, designOf, designsOf, layerList } from "./designs.js";
 
-// designs.js reads only layers, mechanisms, pos and attn, so the fixtures are built from those.
+// designs.js reads only layers, mechanisms, pos, attn and block, so the fixtures are built from those.
 const mech = (id, name, short, layers) => ({ id, name, short, layers });
 const range = (n) => [...Array(n).keys()];
 const make = ({ n, attnType = () => "full_attention", mlpType = () => "dense", mechanisms = [], pos = "RoPE", attn = "GQA" }) => ({
   layers: range(n).map((index) => ({ index, attnType: attnType(index), mlpType: mlpType(index) })),
-  mechanisms, pos, attn,
+  mechanisms, pos, attn, block: BLOCKS.sequential,
 });
 
 const qwen4 = (() => {
@@ -63,6 +65,11 @@ describe("designsOf", () => {
     assert.equal(moe.layers.length, 58);
     assert.equal(dense.label, "MLA → Dense FFN");
     assert.deepEqual([dense.traits, moe.traits], [["dense feed-forward"], ["MoE feed-forward"]]);
+  });
+
+  it("joins the names with + when attention and the feed-forward block run side by side (Phi-2)", () => {
+    assert.equal(designsOf(archOf("microsoft__phi-2"))[0].label, "Full attention + Dense FFN");
+    assert.equal(designsOf(archOf("Qwen__Qwen3-0.6B"))[0].label, "Full attention → Dense FFN");
   });
 
   it("finds the design of a layer", () => {

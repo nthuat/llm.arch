@@ -101,7 +101,7 @@ function ffnExplain(arch, layer) {
   return m ? `This layer is dense: every token uses the whole block instead of being routed to experts. ${base}` : base;
 }
 
-const normExplain = (where) => (arch) =>
+const normExplain = (arch, where) =>
   `${normKind(arch)} rescales each token's ${fmtInt(arch.dims.hidden)}-dimensional vector to a stable magnitude ${where}, with one learned weight per hidden unit.`;
 
 export const PARTS = {
@@ -119,13 +119,13 @@ export const PARTS = {
     label: "RMSNorm 1", scope: "layer", bucket: "core",
     match: /(input_layernorm|attn_norm|attention_norm|\bln_1|\.norm1|pre_attention_layernorm)/,
     configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$/,
-    explain: normExplain("before attention"),
+    explain: (arch) => normExplain(arch, arch.block.stations.includes("norm2") ? "before attention" : "before attention and the feed-forward block, which both read its output"),
   },
   norm2: {
     label: "RMSNorm 2", scope: "layer", bucket: "core",
     match: /(post_attention_layernorm|pre_feedforward_layernorm|post_feedforward_layernorm|ffn_norm|mlp_norm|\bln_2|\.norm2|pre_mlp_layernorm)/,
     configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$/,
-    explain: normExplain("before the feed-forward block"),
+    explain: (arch) => normExplain(arch, "before the feed-forward block"),
   },
   attn: {
     label: "Attention", scope: "layer", bucket: "core",
@@ -388,6 +388,52 @@ function patternOf(types) {
   return { cycle: types.slice(0, p), repeat: types.length / p, ratio: counts.map((c) => c / g).sort((a, b) => b - a).join(":") };
 }
 
+// ---------- how a layer joins the residual stream ----------
+
+/**
+ * @typedef {"norm1" | "attn" | "add1" | "norm2" | "ffn" | "add2"} StationId
+ * @typedef {Object} Block  How a decoder layer joins attention and the feed-forward block to the residual stream.
+ * @property {"sequential" | "parallel"} kind  the layout the stack and the thumbnail draw
+ * @property {StationId[]} stations  the layer's waypoints in the order a token crosses them
+ * @property {Partial<Record<"add1" | "add2", StationId>>} skips  each residual add, and the station its skip branches off below
+ */
+export const BLOCKS = {
+  /** x += attn(norm1(x)), then x += ffn(norm2(x)). */
+  sequential: { kind: "sequential", stations: ["norm1", "attn", "add1", "norm2", "ffn", "add2"], skips: { add1: "norm1", add2: "norm2" } },
+  /** x += attn(norm1(x)) + ffn(norm1(x)): one norm feeds both. */
+  parallel: { kind: "parallel", stations: ["norm1", "attn", "ffn", "add2"], skips: { add2: "norm1" } },
+  /** x += attn(norm1(x)) + ffn(norm2(x)): a norm for each. */
+  parallelNorms: { kind: "parallel", stations: ["norm1", "attn", "norm2", "ffn", "add2"], skips: { add2: "norm1" } },
+};
+
+/**
+ * The model types whose decoder layer runs attention and the feed-forward block side by side on the same input, as transformers
+ * builds them, with the norms per layer the config implies (0 when the config makes the layer sequential).
+ */
+const PARALLEL_NORMS = {
+  phi: () => 1, // PhiDecoderLayer: input_layernorm only
+  cohere: () => 1, cohere2: () => 1, cohere2_moe: () => 1, cohere_compass_text: () => 1, // CohereDecoderLayer and its copies
+  stablelm: (c) => (c.use_parallel_residual === true ? 1 : 0), // StableLmDecoderLayer: no post_attention_layernorm when parallel
+  gpt_neox: (c) => (c.use_parallel_residual === false ? 0 : 2), // GPTNeoXLayer: post_attention_layernorm feeds the MLP
+  // FalconDecoderLayer: ln_attn and ln_mlp in the new architecture, unless num_ln_in_parallel_attn is 1; else input_layernorm only
+  falcon: (c) => (c.new_decoder_architecture === true ? (c.num_ln_in_parallel_attn === 1 ? 1 : 2) : c.parallel_attn === false ? 0 : 1),
+};
+
+/** The block of every layer: the config says whether it is parallel, and the first layer's norm tensors say how many norms it has. */
+function blockOf(cfg, parts) {
+  const configured = PARALLEL_NORMS[cfg.model_type]?.(cfg) ?? 0;
+  if (!configured) return BLOCKS.sequential;
+  const norms = parts.norm2.length ? 2 : parts.norm1.length ? 1 : configured;
+  return norms === 2 ? BLOCKS.parallelNorms : BLOCKS.parallel;
+}
+
+/** The sub-block outputs a residual add puts on the stream: the attention and feed-forward stations since the add before it. */
+export function addInputs(block, add) {
+  const at = block.stations.indexOf(add);
+  const from = block.stations.slice(0, at).findLastIndex((s) => s.startsWith("add")) + 1;
+  return block.stations.slice(from, at).filter((s) => s === "attn" || s === "ffn");
+}
+
 const HYPER_RE = /hyper_connection|(^|\.)hc_|mhc/;
 
 /**
@@ -445,6 +491,7 @@ export function buildArch(source) {
     slidingWindow: cfg.use_sliding_window === false ? null : cfg.sliding_window ?? cfg.local_attention_window ?? null,
     loops: cfg.num_loops || 1,
     params: { byPart: scan.byPart, activeCore: active },
+    block: blockOf(cfg, scan.layers[0].parts),
     layers: types.map((attnType, index) => ({
       index, attnType, mlpType: isMoe(index) ? "moe" : "dense",
       tensors: mapValues(scan.layers[index].parts, groupTensors),

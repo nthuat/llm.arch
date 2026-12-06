@@ -126,7 +126,8 @@ describe("the thumbnail", () => {
           assert.doesNotMatch(svg, /data-part|data-layer|tabindex|undefined|NaN/);
           const [, w, h] = svg.match(/width="([\d.]+)" height="([\d.]+)"/).map(Number);
           assert.equal(w, ICON_W);
-          assert.ok(w >= 120 && w <= 160 && h > 150 && h < 260, `${id} layer ${layer} thumbnail ${w}×${h}`);
+          // A parallel layer has one row of boxes, so its icon is the short one.
+          assert.ok(w >= 120 && w <= 160 && h > 90 && h < 260, `${id} layer ${layer} thumbnail ${w}×${h}`);
           // At the narrowest card (72 px wide) every label must still come out at 7 px or more.
           for (const [, size] of svg.matchAll(/font-size="([\d.]+)"/g)) assert.ok((Number(size) * 72) / w >= 7, `${id} layer ${layer}: label ${size}`);
         }

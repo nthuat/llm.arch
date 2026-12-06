@@ -16,6 +16,7 @@ describe("the block icon", () => {
     assert.deepEqual(labels(iconOf(plain, 0, THEMES.day).svg), ["GQA", "FFN"]);
     assert.deepEqual(labels(iconOf(archOf("openai__gpt-oss-20b"), 0, THEMES.day).svg), ["SWA", "MoE"]);
     assert.deepEqual(labels(iconOf(archOf("deepseek-ai__DeepSeek-V3"), 3, THEMES.day).svg), ["MLA", "MoE"]);
+    assert.deepEqual(labels(iconOf(archOf("microsoft__phi-2"), 0, THEMES.day).svg), ["MHA", "FFN"]);
   });
 
   it("fills the attention box in its kind's colour and the feed-forward box in the feed-forward colour", () => {
@@ -75,5 +76,24 @@ describe("the block icon", () => {
     const cfg = archOf("Qwen__Qwen4-35B-A3B", { configOnly: true });
     assert.deepEqual(labels(iconOf(cfg, 3, THEMES.day).svg), ["GQA", "MoE"]); // without tensors the sparse mechanism is not detected
     assert.doesNotThrow(() => iconOf(qwen4, 999, THEMES.day));
+  });
+});
+
+describe("the icon of a parallel layer", () => {
+  const ys = (svg) => [...svg.matchAll(/<text [^>]*y="([\d.]+)"/g)].map((m) => Number(m[1]));
+  const xs = (svg) => [...svg.matchAll(/<text x="([\d.]+)"/g)].map((m) => Number(m[1]));
+  const norms = (svg) => (svg.match(/rgba\(100,106,130,0\.14\)/g) ?? []).length; // the day norm wash
+  it("draws attention and the feed-forward block side by side over one norm, and one add (Phi-2)", () => {
+    const { svg } = iconOf(archOf("microsoft__phi-2"), 0, THEMES.day);
+    const [ya, yf] = ys(svg);
+    const [xa, xf] = xs(svg);
+    assert.equal(ya, yf);
+    assert.ok(xa < ICON_W / 2 && xf > ICON_W / 2);
+    assert.equal(norms(svg), 1);
+    assert.equal(count(svg, /<circle /g), 1);
+    assert.equal(count(iconOf(plain, 0, THEMES.day).svg, /<circle /g), 2);
+  });
+  it("draws a norm under each box when the checkpoint stores two (Pythia)", () => {
+    assert.equal(norms(iconOf(archOf("EleutherAI__pythia-160m"), 0, THEMES.day).svg), 2);
   });
 });

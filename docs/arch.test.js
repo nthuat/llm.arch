@@ -196,6 +196,11 @@ describe("explanations", () => {
     assert.match(text(phi, "ffn"), /^A gelu_new feed-forward block: one projection expands each token from 2,560 to 10,240, gelu_new is applied to every value, and a second projects it back to 2,560\.$/);
     assert.match(text(archOf("Qwen__Qwen3-0.6B"), "ffn"), /^A SwiGLU feed-forward block: two parallel projections/);
   });
+  it("says the one norm of a parallel layer feeds attention and the feed-forward block (Phi-2)", () => {
+    assert.match(text(archOf("microsoft__phi-2"), "norm1"), /before attention and the feed-forward block, which both read its output/);
+    assert.match(text(archOf("EleutherAI__pythia-160m"), "norm1"), /magnitude before attention,/);
+    assert.match(text(archOf("Qwen__Qwen3-0.6B"), "norm1"), /magnitude before attention,/);
+  });
   it("sliding window, linear and MLA layers describe their own mechanism", () => {
     const arch = buildArch(source({ ...BASE, sliding_window: 512, layer_types: ["full_attention", "sliding_attention", "linear_attention", "full_attention"] }));
     assert.match(text(arch, "attn", 1), /only to the previous 512 tokens, so this layer's KV cache stays bounded/);
@@ -206,6 +211,27 @@ describe("explanations", () => {
     const arch = buildArch(source({ ...MOE_CFG, num_experts: 256, experts_top_k: 10 }, MOE_SHAPES));
     assert.match(text(arch, "ffn", 1), /^A router sends each token to 10 of 256 experts plus 1 shared expert; only those run\./);
     assert.match(text(arch, "ffn", 0), /^This layer is dense/);
+  });
+});
+
+describe("parallel attention and feed-forward", () => {
+  const blockOf = (config, shapes = {}) => buildArch(source({ ...BASE, ...config }, shapes)).block.stations;
+  it("follows transformers per model type", () => {
+    assert.deepEqual(blockOf({ model_type: "phi" }), ["norm1", "attn", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "cohere2" }), ["norm1", "attn", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "gpt_neox" }), ["norm1", "attn", "norm2", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "gpt_neox", use_parallel_residual: false }), ["norm1", "attn", "add1", "norm2", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "stablelm" }), ["norm1", "attn", "add1", "norm2", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "stablelm", use_parallel_residual: true }), ["norm1", "attn", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "falcon" }), ["norm1", "attn", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "falcon", parallel_attn: false }), ["norm1", "attn", "add1", "norm2", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "falcon", new_decoder_architecture: true }), ["norm1", "attn", "norm2", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "llama" }), ["norm1", "attn", "add1", "norm2", "ffn", "add2"]);
+  });
+  it("counts the norms from the first layer's tensors before the config", () => {
+    const one = { "model.layers.0.input_layernorm.weight": [64], "model.layers.0.input_layernorm.bias": [64] };
+    assert.deepEqual(blockOf({ model_type: "gpt_neox" }, one), ["norm1", "attn", "ffn", "add2"]);
+    assert.deepEqual(blockOf({ model_type: "phi" }, { ...one, "model.layers.0.post_attention_layernorm.weight": [64] }), ["norm1", "attn", "norm2", "ffn", "add2"]);
   });
 });
 

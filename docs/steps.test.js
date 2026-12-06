@@ -76,6 +76,31 @@ describe("plain MLP layer", () => {
   });
 });
 
+describe("parallel attention and feed-forward (Phi-2, Pythia)", () => {
+  const read = (id) => ({ arch: archOf(id), config: sourceOf(id).config });
+  const phi = journey(read("microsoft__phi-2"), 0);
+  const pythia = journey(read("EleutherAI__pythia-160m"), 0);
+  it("walks one shared norm, attention, the feed-forward block and one add that sums both (Phi-2)", () => {
+    assert.deepEqual(ids(phi), ["embed", "norm1", "qkv", "rope", "kv_write", "attend", "o_proj", "ffn", "residual2", "final_norm", "lm_head"]);
+    assert.equal(byId(phi, "norm1").title, "Norm shared by attention and feed-forward");
+  });
+  it("gives each branch its own norm when the checkpoint stores two (Pythia)", () => {
+    assert.deepEqual(ids(pythia), ["embed", "norm1", "qkv", "rope", "kv_write", "attend", "o_proj", "norm2", "ffn", "residual2", "final_norm", "lm_head"]);
+    assert.equal(byId(pythia, "norm2").flops, 2 * 2 * 768); // post_attention_layernorm's weight and bias, read for the feed-forward branch
+  });
+  it("adds both outputs onto the stream at the one add", () => {
+    const add = byId(phi, "residual2");
+    assert.equal(add.title, "Residual add after attention and feed-forward");
+    assert.equal(add.flops, 2 * 2560);
+    assert.deepEqual(add.ops[0], { label: "residual add", from: "x + attn + ffn, each [2560]", to: "x [2560]" });
+  });
+  it("reads the parallel layout from the config when there are no tensors", () => {
+    const configOnly = (id) => ({ arch: archOf(id, { configOnly: true }), config: sourceOf(id).config });
+    assert.deepEqual(ids(journey(configOnly("microsoft__phi-2"), 0)), ids(phi));
+    assert.deepEqual(ids(journey(configOnly("EleutherAI__pythia-160m"), 0)), ids(pythia));
+  });
+});
+
 describe("experts stored as one stack per layer (Granite MoE)", () => {
   const granite = { arch: archOf("ibm-granite__granite-3.1-1b-a400m-instruct"), config: sourceOf("ibm-granite__granite-3.1-1b-a400m-instruct").config };
   it("reads 8 of the 32 stacked experts at their real width", () => {

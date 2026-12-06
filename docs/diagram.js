@@ -97,21 +97,28 @@ function legendBoxFor(items, { stackBottom, panelsBottom }) {
 
 // ---------- connectors ----------
 
-/** Solid hairlines from each part's box to a bracket beside its panel. Elbows sit in the gutter, ordered so no two cross. */
+/**
+ * Solid hairlines from each part's box to a bracket beside its panel. Elbows sit in the gutter, ordered so no two cross.
+ * An anchor with a `lead` leaves its box downward and turns at that height, under a box that stands to its right.
+ */
 function connectors(T, items) {
   const bx = PANEL_X - 12;
   const elbows = [bx - 46, bx - 32, bx - 18];
-  const placed = items.map((it) => ({ ...it, ay: it.a.y + it.a.h / 2, ty: Math.min(Math.max(it.a.y + it.a.h / 2, it.p.y + 14), it.p.y + it.p.h - 14) }));
+  const placed = items.map((it) => {
+    const ay = it.a.lead ?? it.a.y + it.a.h / 2;
+    return { ...it, ay, ty: Math.min(Math.max(ay, it.p.y + 14), it.p.y + it.p.h - 14) };
+  });
   const ups = placed.filter((c) => c.ty < c.ay - 0.5).sort((a, b) => a.ty - b.ty);
   const downs = placed.filter((c) => c.ty > c.ay + 0.5).sort((a, b) => b.ty - a.ty);
   ups.forEach((c, i) => { c.ex = elbows[i]; });
   downs.forEach((c, i) => { c.ex = elbows[i]; });
   return placed.map((c) => {
     const stroke = tint(c.color, 0.6);
-    const d = c.ex === undefined ? `M${f1(c.a.x)} ${f1(c.ay)} H${bx}` : `M${f1(c.a.x)} ${f1(c.ay)} H${c.ex} V${f1(c.ty)} H${bx}`;
+    const start = c.a.lead === undefined ? `M${f1(c.a.x)} ${f1(c.ay)}` : `M${f1(c.a.x)} ${f1(c.a.y)} V${f1(c.ay)}`;
+    const d = c.ex === undefined ? `${start} H${bx}` : `${start} H${c.ex} V${f1(c.ty)} H${bx}`;
     const y1 = c.p.y + 10;
     const y2 = c.p.y + c.p.h - 10;
-    return `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="1"/><circle cx="${f1(c.a.x)}" cy="${f1(c.ay)}" r="2.6" fill="${tint(c.color, 0.9)}"/>`
+    return `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="1"/><circle cx="${f1(c.a.x)}" cy="${f1(c.a.lead === undefined ? c.ay : c.a.y)}" r="2.6" fill="${tint(c.color, 0.9)}"/>`
       + `<path d="M${bx + 6} ${f1(y1)} H${bx} V${f1(y2)} H${bx + 6}" fill="none" stroke="${stroke}" stroke-width="1"/>`;
   }).join("");
 }
@@ -140,7 +147,10 @@ export function figureOf(arch, layerIndex, T, { part = null, title } = {}) {
     rect(0, 0, W, h, { fill: T.paper }),
     head.svg,
     `<g transform="translate(${STACK_X} ${f1(stackY)})">${stack.svg}</g>`,
-    connectors(T, placed.map(({ p, y: py, h: ph }) => ({ a: { x: STACK_X + stack.anchors[p.id].x, y: stackY + stack.anchors[p.id].y, h: stack.anchors[p.id].h }, p: { y: py, h: ph }, color: p.color }))),
+    connectors(T, placed.map(({ p, y: py, h: ph }) => {
+      const { x, y: ay, h: ah, lead } = stack.anchors[p.id];
+      return { a: { x: STACK_X + x, y: stackY + ay, h: ah, lead: lead === undefined ? undefined : stackY + lead }, p: { y: py, h: ph }, color: p.color };
+    })),
     placed.map(({ p, y: py }) => p.draw(PANEL_X, py, PANEL_W)).join(""),
     legend.draw(T, items),
     "</svg>",

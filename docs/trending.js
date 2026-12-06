@@ -58,7 +58,7 @@ export function dedupeByType(cards) {
 /** What the model's layers are, as parts to join with " · ": the label of a single design, else each design with its layer count. `kind` is the part's attention type, for its colour swatch. */
 export function summaryOf({ designs }) {
   if (designs.length === 1) return [{ text: designs[0].label, kind: designs[0].attnType }];
-  const attention = designs.map((d) => d.label.split(" → ")[0]);
+  const attention = designs.map((d) => d.label.split(/ [→+] /)[0]);
   const names = new Set(attention).size === designs.length ? attention : designs.map((d) => d.label);
   return designs.map((d, i) => ({ text: `${names[i]} ×${d.layers.length}`, kind: d.attnType }));
 }

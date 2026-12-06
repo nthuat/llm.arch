@@ -1,9 +1,9 @@
 // Pure: the step-through view. One token's step -> SVG string: the model column with the token's trail on it,
 // and a stage that zooms into the block the token is in and shows the operation of this step.
 // Page only. The downloads use renderSvg in diagram.js, which knows nothing about steps.
-import { fmtBytes, fmtInt } from "./arch.js";
+import { addInputs, fmtBytes, fmtInt } from "./arch.js";
 import { columnParts } from "./diagram.js";
-import { WAYPOINTS, sceneFor, trailFor } from "./scene.js";
+import { sceneFor, trailFor } from "./scene.js";
 import { columnGeometry } from "./stack.js";
 import { esc, f1 } from "./svg.js";
 
@@ -106,19 +106,29 @@ function spread(n, w, gap = 8) {
 
 // ---------- shared pieces ----------
 
-/** The residual add at the top of a block scene: the skip comes up the left edge and meets the block output. */
-function residualTop(scene, id) {
+/**
+ * The residual add at the top of a block scene: the skip comes up the left edge and meets the block output. In a parallel layer the
+ * add also takes the attention output, computed beside this block, which comes in from the right.
+ */
+function residualTop(scene, id, { attention = false } = {}) {
   const state = scene.state(id) ?? "pending";
   const op = scene.step(id)?.ops[0];
+  const beside = attention
+    ? [wire(`M392,108 H${SPINE + 12}`, state === "pending" ? "done" : state, { dash: true }), text(388, 100, "attention out", { size: 8.5, anchor: "end", color: T.faint })]
+    : [];
   return [
     wire("M14,522 V108 H188", state === "pending" ? "done" : state, { dash: true }),
     text(20, 518, "skip", { size: 8.5, color: T.faint }),
+    ...beside,
     ring(SPINE, 108, 11, state, "+"),
     wire(`M${SPINE},97 V80`, state),
-    label(218, 112, op?.from, state, { max: 30 }),
+    label(218, attention ? 128 : 112, op?.from, state, { max: 30 }),
     label(208, 90, op?.to, state, { max: 30 }),
   ].join("");
 }
+
+/** The top of a feed-forward scene: the add, with the attention output as one more input when the layer is parallel. */
+const ffnTop = (scene, arch) => residualTop(scene, "residual2", { attention: addInputs(arch.block, "add2").includes("attn") });
 
 /** What comes after this scene, written at the top of a one-step scene. */
 function nextHint(steps, idx) {
@@ -261,13 +271,18 @@ function attnScene(scene, { layerIndex, pos }) {
       label(SPINE + 8, 136, last?.to, state, { max: 30 }),
     );
   }
-  parts.push(wire(`M${SPINE},148 V120`, scene.state("residual1") ?? "pending"), residualTop(scene, "residual1"));
+  if (scene.step("residual1")) parts.push(wire(`M${SPINE},148 V120`, scene.state("residual1")), residualTop(scene, "residual1"));
+  else {
+    // A parallel layer: the attention output waits for the feed-forward branch, and one add sums both.
+    const state = scene.state("o_proj") ?? "pending";
+    parts.push(wire(`M${SPINE},148 V100`, state), text(SPINE, 88, "to the add after the feed-forward block", { size: 9, anchor: "middle", color: T.faint, mono: false }));
+  }
   return parts.join("");
 }
 
 // ---------- feed-forward ----------
 
-function denseScene(scene) {
+function denseScene(scene, { arch }) {
   const state = scene.state("ffn");
   const [split, gate, down] = scene.step("ffn").ops;
   const [gateName, upName] = split?.label.includes(", ") ? split.label.split(", ") : ["gate", "up"];
@@ -288,7 +303,7 @@ function denseScene(scene) {
     sbox(SPINE, 222, 120, 26, clip(down?.label ?? "down_proj", 18), state),
     label(SPINE + 8, 180, down?.to, state),
     wire(`M${SPINE},209 V120`, scene.state("residual2") ?? "pending"),
-    residualTop(scene, "residual2"),
+    ffnTop(scene, arch),
   ].join("");
 }
 
@@ -354,11 +369,11 @@ function moeScene(scene, { arch }) {
     label(SPINE + 18, 176, combine?.to, experts, { max: 30 }),
     shared ? label(SPINE + 18, 188, `+ ${shared.to}`, experts, { max: 30, color: T.faint }) : "",
     wire(`M${SPINE},168 V120`, scene.state("residual2") ?? "pending"),
-    residualTop(scene, "residual2"),
+    ffnTop(scene, arch),
   ].join("");
 }
 
-const mlpScene = (scene, ctx) => (scene.step("router") ? moeScene(scene, ctx) : scene.step("ffn") ? denseScene(scene) : opsScene(scene));
+const mlpScene = (scene, ctx) => (scene.step("router") ? moeScene(scene, ctx) : scene.step("ffn") ? denseScene(scene, ctx) : opsScene(scene));
 
 // ---------- one-step scenes ----------
 
@@ -492,12 +507,11 @@ function trailOverlay(trail, { cx, blocks, hops, skips }) {
   for (const [id, state] of Object.entries(trail.skips)) {
     if (state !== "pending") parts.push(`<path class="wire s-${state}" d="${skips[id]}" fill="none" stroke="${ink(state)}" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#ah-${state})"/>`);
   }
-  for (const id of WAYPOINTS) {
-    const state = trail.waypoints[id];
+  for (const [id, state] of Object.entries(trail.waypoints)) {
     if (state === "pending") continue;
-    const [from, to] = hops[id];
+    const [from, to, route] = hops[id];
     const [bx, by, w, h] = blocks[id];
-    parts.push(`<path class="wire s-${state}" d="M${cx},${from} V${to}" fill="none" stroke="${ink(state)}" stroke-width="2.6" marker-end="url(#ah-${state})"/>`);
+    parts.push(`<path class="wire s-${state}" d="${route ?? `M${cx},${from} V${to}`}" fill="none" stroke="${ink(state)}" stroke-width="2.6" marker-end="url(#ah-${state})"/>`);
     if (id === "out") continue;
     if (isNode(id)) {
       parts.push(`<circle cx="${bx}" cy="${by}" r="8" fill="${state === "active" ? T.hotWash : "none"}" stroke="${ink(state)}" stroke-width="2"/>`);
@@ -521,11 +535,18 @@ function trailOverlay(trail, { cx, blocks, hops, skips }) {
   return `<g class="trail" pointer-events="none">${parts.join("")}</g>`;
 }
 
+/**
+ * The dotted line from where the token is to the stage. It leaves a box's right edge, or, when another box stands to its right,
+ * its bottom edge, and runs under that box before it turns to the stage.
+ */
 function leader(trail, { blocks }) {
   if (!trail.at) return "";
-  const [bx, by, w] = blocks[trail.at];
+  const [bx, by, w, h] = blocks[trail.at];
   const y = Math.max(WIDE.y + 60, Math.min(WIDE.y + SH * WIDE.scale - 60, by));
-  return `<path class="leader" d="M${bx + Math.max(w / 2, 14) + 7},${by} L${WIDE.x},${f1(y)}" fill="none" stroke="${T.hot}" stroke-opacity="0.7" stroke-width="1.4" stroke-dasharray="2,4"/>`;
+  const beside = Object.values(blocks).filter(([cx, cy, bw, bh]) => cx - bw / 2 > bx + w / 2 && Math.abs(cy - by) < bh / 2);
+  const past = Math.max(...beside.map(([cx, , bw]) => cx + bw / 2)) + 7;
+  const start = beside.length ? `M${f1(bx + w / 2 - 14)},${f1(by + h / 2)} V${f1(by + h / 2 + 9)} H${f1(past)}` : `M${bx + Math.max(w / 2, 14) + 7},${by}`;
+  return `<path class="leader" d="${start} L${WIDE.x},${f1(y)}" fill="none" stroke="${T.hot}" stroke-opacity="0.7" stroke-width="1.4" stroke-dasharray="2,4"/>`;
 }
 
 function stepDefs() {
@@ -543,7 +564,7 @@ export function renderStepSvg(arch, { layer = 0, title, steps, idx, pos, compact
   T = base.theme;
   HUE = T.trail;
   const scene = sceneFor(steps, idx);
-  const trail = trailFor(steps[idx]);
+  const trail = trailFor(steps[idx], arch.block);
   const ctx = { arch, steps, idx, pos, layerIndex: arch.layers[layer] ? layer : 0 };
   const geo = columnGeometry(arch, layer);
   const column = `<g class="column" opacity="0.85">${base.column}</g>${trailOverlay(trail, geo)}`;

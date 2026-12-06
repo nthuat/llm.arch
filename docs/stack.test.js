@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MODEL_IDS, archOf } from "../fixtures/models.js";
 import { designsOf } from "./designs.js";
-import { WAYPOINTS } from "./scene.js";
+import { waypointsOf } from "./scene.js";
 import { COLUMN_W, STACK_W, blockRuns, columnGeometry, stackOf } from "./stack.js";
 import { THEMES } from "./svg.js";
 
@@ -108,6 +108,38 @@ describe("the stack", () => {
   });
 });
 
+describe("a parallel block", () => {
+  const phi = archOf("microsoft__phi-2");
+  const pythia = archOf("EleutherAI__pythia-160m");
+  const norms = (svg) => count(svg, />LayerNorm<\/text>/g); // the block's norms; the final one reads "Final LayerNorm"
+  it("draws one norm, attention and the feed-forward block side by side, and one add (Phi-2)", () => {
+    const { svg, geometry: g } = stackOf(phi, 0, T);
+    assert.equal(norms(svg), 1);
+    assert.doesNotMatch(svg, /data-part="norm2"/);
+    assert.equal(count(svg, /<circle [^>]*r="8"/g), 1);
+    assert.equal(g.blocks.attn[1], g.blocks.ffn[1], "the two boxes are level");
+    assert.ok(g.blocks.attn[0] < g.blocks.norm1[0] && g.blocks.norm1[0] < g.blocks.ffn[0], "attention left of the norm, the feed-forward block right of it");
+    assert.deepEqual(Object.keys(g.skips), ["add2"]);
+    assert.equal(count(stackOf(plain, 0, T).svg, /<circle [^>]*r="8"/g), 2);
+  });
+  it("puts a norm under each box when the checkpoint stores two (Pythia)", () => {
+    const { svg, geometry: g } = stackOf(pythia, 0, T);
+    assert.equal(norms(svg), 2);
+    assert.equal(g.blocks.norm1[1], g.blocks.norm2[1]);
+    assert.deepEqual([g.blocks.norm1[0], g.blocks.norm2[0]], [g.blocks.attn[0], g.blocks.ffn[0]]);
+  });
+  it("routes the token from the norm into each lane and from both lanes into the add", () => {
+    const g = columnGeometry(phi, 0);
+    for (const id of ["attn", "ffn"]) assert.match(g.hops[id][2], new RegExp(`H${g.blocks[id][0]} ?V`), id);
+    assert.equal(g.hops.add2[2].match(/M/g).length, 2);
+  });
+  it("turns the attention connector below the feed-forward box, so it does not cut through it", () => {
+    const { anchors, geometry: g } = stackOf(phi, 0, T);
+    const [, cy, , h] = g.blocks.ffn;
+    assert.ok(anchors.attn.lead > cy + h / 2);
+  });
+});
+
 describe("column geometry", () => {
   for (const id of MODEL_IDS) {
     for (const configOnly of [false, true]) {
@@ -117,13 +149,13 @@ describe("column geometry", () => {
           for (const glosses of [true, false]) {
             const { geometry: g, w, h, svg } = stackOf(arch, layer, T, { glosses });
             assert.doesNotMatch(svg, /undefined|NaN|\[object/);
-            for (const wp of WAYPOINTS) {
+            for (const wp of waypointsOf(arch.block)) {
               const [cx, cy, bw, bh] = g.blocks[wp];
               assert.ok(cx - bw / 2 >= 0 && cx + bw / 2 <= w && cy - bh / 2 >= 0 && cy + bh / 2 <= h, `${wp} of layer ${layer} lies inside the column`);
               const [from, to] = g.hops[wp];
               assert.ok(from > to, `${wp} hop runs upward`);
             }
-            assert.deepEqual(Object.keys(g.skips), ["add1", "add2"]);
+            assert.deepEqual(Object.keys(g.skips), Object.keys(arch.block.skips));
           }
         }
       });
@@ -142,6 +174,6 @@ describe("column geometry", () => {
     const [from, to] = g.hops.tok;
     assert.ok(from > to && from <= g.height - 16, `the arrow starts at ${from} in a canvas ${g.height} tall`);
     assert.equal(to, s.h + 95);
-    for (const wp of WAYPOINTS) assert.equal(g.blocks[wp].length, 4);
+    for (const wp of waypointsOf(qwen4.block)) assert.equal(g.blocks[wp].length, 4);
   });
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { BLOCKS } from "./arch.js";
 import { sceneFor, signature, trailFor, waypointOf } from "./scene.js";
 
 // Journeys written from the step-id contract, so these tests do not move when steps.js changes its numbers.
@@ -23,22 +24,33 @@ describe("column trail", () => {
     assert.equal(waypointOf(MOE[at(MOE, "router")]), "ffn");
   });
   it("marks what the token has passed, where it is, and what is still ahead", () => {
-    const { at: where, waypoints } = trailFor(DENSE[at(DENSE, "norm2")]);
+    const { at: where, waypoints } = trailFor(DENSE[at(DENSE, "norm2")], BLOCKS.sequential);
     assert.equal(where, "norm2");
     assert.deepEqual([waypoints.tok, waypoints.attn, waypoints.add1, waypoints.norm2, waypoints.ffn, waypoints.out], ["done", "done", "done", "active", "pending", "pending"]);
   });
   it("lights a skip from the moment the token passes its branch until the add that joins it", () => {
-    assert.deepEqual(trailFor(DENSE[0]).skips, { add1: "pending", add2: "pending" });
-    assert.deepEqual(trailFor(DENSE[at(DENSE, "attend")]).skips, { add1: "done", add2: "pending" });
-    assert.deepEqual(trailFor(DENSE[at(DENSE, "residual1")]).skips, { add1: "active", add2: "pending" });
-    assert.deepEqual(trailFor(DENSE[at(DENSE, "ffn")]).skips, { add1: "done", add2: "done" });
-    assert.deepEqual(trailFor(DENSE[at(DENSE, "residual2")]).skips, { add1: "done", add2: "active" });
+    assert.deepEqual(trailFor(DENSE[0], BLOCKS.sequential).skips, { add1: "pending", add2: "pending" });
+    assert.deepEqual(trailFor(DENSE[at(DENSE, "attend")], BLOCKS.sequential).skips, { add1: "done", add2: "pending" });
+    assert.deepEqual(trailFor(DENSE[at(DENSE, "residual1")], BLOCKS.sequential).skips, { add1: "active", add2: "pending" });
+    assert.deepEqual(trailFor(DENSE[at(DENSE, "ffn")], BLOCKS.sequential).skips, { add1: "done", add2: "done" });
+    assert.deepEqual(trailFor(DENSE[at(DENSE, "residual2")], BLOCKS.sequential).skips, { add1: "done", add2: "active" });
   });
   it("places a step id it has never seen by its part, and lights nothing for an unknown part", () => {
-    assert.equal(trailFor({ id: "brand_new", part: "ffn" }).at, "ffn");
-    const lost = trailFor({ id: "brand_new", part: "nowhere" });
+    assert.equal(trailFor({ id: "brand_new", part: "ffn" }, BLOCKS.sequential).at, "ffn");
+    const lost = trailFor({ id: "brand_new", part: "nowhere" }, BLOCKS.sequential);
     assert.equal(lost.at, null);
     assert.ok(Object.values(lost.waypoints).every((s) => s === "pending"));
+  });
+});
+
+describe("column trail through a parallel layer", () => {
+  const PARALLEL = journey("embed", "norm1", "qkv", "rope", "kv_write", "attend", "o_proj", "ffn", "residual2", "final_norm", "lm_head");
+  it("crosses the shared norm, attention, the feed-forward block and one add, with one skip from below the norm", () => {
+    const trail = trailFor(PARALLEL[at(PARALLEL, "ffn")], BLOCKS.parallel);
+    assert.deepEqual(Object.keys(trail.waypoints), ["tok", "embed", "norm1", "attn", "ffn", "add2", "final_norm", "head", "out"]);
+    assert.deepEqual([trail.waypoints.attn, trail.waypoints.ffn, trail.waypoints.add2], ["done", "active", "pending"]);
+    assert.deepEqual(trail.skips, { add2: "done" });
+    assert.deepEqual(trailFor(PARALLEL[at(PARALLEL, "residual2")], BLOCKS.parallel).skips, { add2: "active" });
   });
 });
 

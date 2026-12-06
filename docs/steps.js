@@ -1,6 +1,6 @@
 // Pure domain: (Arch, config, layer, position) -> the journey of one token through the model. No DOM.
 // Flow registries pick the step builders per layer, so the UI never branches on attention or MLP kind.
-import { DEFAULT_BYTES, fmtBytes, fmtInt, gatedFfn, isRouted, normKind, trim } from "./arch.js";
+import { DEFAULT_BYTES, addInputs, fmtBytes, fmtInt, gatedFfn, isRouted, normKind, trim } from "./arch.js";
 
 export const DEFAULT_POSITION = 4096;
 const KV_BYTES = 2; // KV cache and recurrent state, assumed bf16 at runtime
@@ -113,14 +113,20 @@ const normStep = (id, part, title, pick) => (ctx) => {
   });
 };
 
-function residualStep(id, part, title, hcGroups) {
+const OUTPUT_OF = { attn: "attention", ffn: "feed-forward" };
+
+/** The residual add `add` of the layer's block: one sub-block output, or both of a parallel layer, back onto the stream. */
+function residualStep(id, part, add, hcGroups) {
   return (ctx) => {
+    const h = ctx.hidden;
+    const inputs = addInputs(ctx.arch.block, add);
     const hc = weights(hcGroups(ctx));
     const mixing = hc.params ? ` It also applies ${fmtInt(hc.params)} hyper-connection mixing weights (${fmtBytes(hc.bytes)}).` : "";
+    const both = inputs.length > 1;
     return step({
-      id, part, title, flops: ctx.hidden + 2 * hc.params, bytesRead: hc.bytes,
-      ops: [{ label: "residual add", from: `${vec("x", ctx.hidden)} + ${vec("block out", ctx.hidden)}`, to: vec("x", ctx.hidden) }],
-      note: `Adds the block output back onto the residual stream, ${fmtInt(ctx.hidden)} additions.${mixing}`,
+      id, part, title: `Residual add after ${inputs.map((i) => OUTPUT_OF[i]).join(" and ")}`, flops: h * inputs.length + 2 * hc.params, bytesRead: hc.bytes,
+      ops: [{ label: "residual add", from: both ? `x + ${inputs.join(" + ")}, each [${h}]` : `${vec("x", h)} + ${vec("block out", h)}`, to: vec("x", h) }],
+      note: `Adds ${both ? "the attention and feed-forward outputs" : "the block output"} back onto the residual stream, ${fmtInt(h * inputs.length)} additions.${mixing}`,
     });
   };
 }
@@ -332,17 +338,28 @@ function expertsStep(ctx) {
 // ---------- registries ----------
 
 const hcOf = (ctx) => match(ctx.tl.other, HC_RE);
-const attnShared = { norm1: normStep("norm1", "norm1", "Pre-attention norm", (c) => c.tl.norm1), res1: residualStep("residual1", "attn", "Residual add after attention", hcOf) };
-const mlpShared = { norm2: normStep("norm2", "norm2", "Pre-feed-forward norm", (c) => c.tl.norm2), res2: residualStep("residual2", "ffn", "Residual add after feed-forward", (c) => c.ffn.hc) };
 
 export const ATTN_FLOWS = {
-  softmax: [attnShared.norm1, qkvStep, ropeStep, kvWriteStep, attendStep, outProjStep, attnShared.res1],
-  linear: [attnShared.norm1, linearProjStep, stateStep, outProjStep, attnShared.res1],
-  mla: [attnShared.norm1, mlaProjStep, ropeStep, kvWriteStep, attendMlaStep, outProjStep, attnShared.res1],
+  softmax: [qkvStep, ropeStep, kvWriteStep, attendStep, outProjStep],
+  linear: [linearProjStep, stateStep, outProjStep],
+  mla: [mlaProjStep, ropeStep, kvWriteStep, attendMlaStep, outProjStep],
 };
 export const MLP_FLOWS = {
-  dense: [mlpShared.norm2, denseStep, mlpShared.res2],
-  moe: [mlpShared.norm2, routerStep, expertsStep, mlpShared.res2],
+  dense: [denseStep],
+  moe: [routerStep, expertsStep],
+};
+
+const norm1Step = normStep("norm1", "norm1", "Pre-attention norm", (c) => c.tl.norm1);
+const sharedNormStep = normStep("norm1", "norm1", "Norm shared by attention and feed-forward", (c) => c.tl.norm1);
+
+/** The step builders of each station of a layer's block, in arch.js BLOCKS. */
+const STATION_STEPS = {
+  norm1: (ctx) => [ctx.arch.block.stations.includes("norm2") ? norm1Step : sharedNormStep],
+  attn: (ctx) => ATTN_FLOWS[ctx.flow],
+  add1: () => [residualStep("residual1", "attn", "add1", hcOf)],
+  norm2: () => [normStep("norm2", "norm2", "Pre-feed-forward norm", (c) => c.tl.norm2)],
+  ffn: (ctx) => MLP_FLOWS[ctx.layer.mlpType],
+  add2: () => [residualStep("residual2", "ffn", "add2", (c) => c.ffn.hc)],
 };
 
 // ---------- the journey ----------
@@ -380,7 +397,7 @@ function headStep({ arch, hidden: h }) {
 
 function layerSteps(arch, config, layer, t) {
   const ctx = layerCtx(arch, config, layer, t);
-  return [...ATTN_FLOWS[ctx.flow], ...MLP_FLOWS[layer.mlpType]].map((build) => build(ctx)).filter(Boolean);
+  return arch.block.stations.flatMap((station) => STATION_STEPS[station](ctx)).map((build) => build(ctx)).filter(Boolean);
 }
 
 /** Full journey for one token: embed, the selected layer, final norm, LM head. */
