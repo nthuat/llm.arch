@@ -29,7 +29,7 @@ const have = (f, ...keys) => keys.every((k) => f[k] !== undefined && f[k] !== nu
 
 /** `conv`, where the code was read (Gated DeltaNet), is what the causal conv keeps: the last kernel − 1 inputs of each channel. */
 const stateFact = (heads, dk, dv, conv = 0) => ({
-  key: "STATE", text: `No KV cache. A fixed state of [${n(heads)}] heads × [${n(dk)} × ${n(dv)}] = [${n(heads * dk * dv)}] values${conv ? `, plus [${n(conv)}] the conv keeps` : ""}, the same at any length.`,
+  key: "STATE", text: `No KV cache. A fixed state of [${n(heads)}] heads × [${n(dk)} × ${n(dv)}] = [${n(heads * dk * dv)}] values${conv ? `, and [${n(conv)}] more in the conv` : ""}, the same at any length.`,
 });
 
 // What each hyper-connection variant calls its read step and its write step, as its modeling code names them.

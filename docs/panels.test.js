@@ -26,7 +26,7 @@ describe("the attention panel", () => {
 
   it("says what a Gated DeltaNet does to q and k, to the state and to its output, beside the state", () => {
     const qwen4Gdn = flat(draw(qwen4, 0, "attn"));
-    assert.match(qwen4Gdn, /STATE No KV cache\. A fixed state of 32 heads × 128 × 128 = 524,288 values, plus 24,576 the conv keeps, the same at any length\./);
+    assert.match(qwen4Gdn, /STATE No KV cache\. A fixed state of 32 heads × 128 × 128 = 524,288 values, and 24,576 more in the conv, the same at any length\./);
     assert.match(qwen4Gdn, /Q, K L2-normalised, q scaled by 1\/√128; each q\/k head serves 2 v heads\./);
     assert.match(qwen4Gdn, /DECAY Each token the state decays by exp\(−exp\(A_log\)·softplus\(a \+ dt_bias\)\), and sigmoid\(b\) sets how much of v − Sᵀk is written\./);
     assert.match(qwen4Gdn, /NORM The output is RMS-normed per head, times sigmoid\(z\), before out_proj\./);
