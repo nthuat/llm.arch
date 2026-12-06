@@ -118,6 +118,10 @@ def layer_types_of(cfg: dict) -> tuple[str, ...]:
     if isinstance(cfg.get("gqa_layers"), list):  # Solar Open2: layer còn lại là linear attention
         full = set(cfg["gqa_layers"])
         return tuple("full_attention" if i in full else "linear_attention" for i in range(n))
+    kda = (cfg.get("linear_attn_config") or {}).get("kda_layers")
+    if isinstance(kda, list):  # Kimi-Linear: đánh số từ 1, layer còn lại là full attention
+        linear = {layer - 1 for layer in kda}
+        return tuple("linear_attention" if i in linear else "full_attention" for i in range(n))
     interval = cfg.get("full_attention_interval")
     if positive_int(interval):  # Qwen3-Next: mỗi layer thứ n là full, đếm từ 1, còn lại linear
         return tuple("full_attention" if (i + 1) % interval == 0 else "linear_attention" for i in range(n))

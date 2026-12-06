@@ -323,6 +323,10 @@ function layerTypesOf(cfg, n) {
     const full = new Set(cfg.gqa_layers); // Solar Open2: the other layers are linear attention
     return Array.from({ length: n }, (_, i) => (full.has(i) ? "full_attention" : "linear_attention"));
   }
+  if (Array.isArray(cfg.linear_attn_config?.kda_layers)) {
+    const linear = new Set(cfg.linear_attn_config.kda_layers.map((l) => l - 1)); // Kimi-Linear: numbered from 1, the other layers full
+    return Array.from({ length: n }, (_, i) => (linear.has(i) ? "linear_attention" : "full_attention"));
+  }
   if (positiveInt(cfg.full_attention_interval)) { // Qwen3-Next: every n-th layer, counting from 1, the rest linear
     return Array.from({ length: n }, (_, i) => ((i + 1) % cfg.full_attention_interval === 0 ? "full_attention" : "linear_attention"));
   }

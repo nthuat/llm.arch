@@ -68,6 +68,30 @@
       }
     },
     {
+      "name": "linear_attn_config.kda_layers, numbered from 1, are linear attention and the rest full (Kimi-Linear)",
+      "config": {
+        "num_hidden_layers": 4,
+        "linear_attn_config": {
+          "full_attn_layers": [
+            4
+          ],
+          "kda_layers": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "expect": {
+        "layerTypes": [
+          "linear_attention",
+          "linear_attention",
+          "linear_attention",
+          "full_attention"
+        ]
+      }
+    },
+    {
       "name": "full_attention_interval makes every n-th layer full attention and the rest linear (Qwen3-Next)",
       "config": {
         "num_hidden_layers": 8,

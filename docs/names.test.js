@@ -28,6 +28,14 @@ describe("names", () => {
     assert.equal(attnNames(archOf("upstage__Solar-Open2-250B", { configOnly: true }), "linear_attention").long, "Linear attention");
   });
 
+  it("names Kimi-Linear's kda_layers Kimi Delta Attention and the rest full attention", () => {
+    assert.deepEqual(kindLegend(archOf("moonshotai__Kimi-Linear-48B-A3B-Instruct")), [
+      { type: "linear_attention", name: "KDA", count: 20 },
+      { type: "full_attention", name: "full attention", count: 7 },
+    ]);
+    assert.equal(attnNames(archOf("moonshotai__Kimi-Linear-48B-A3B-Instruct"), "full_attention").long, "Multi-head latent attention");
+  });
+
   it("names StarCoder2's layers sliding-window attention, since its window applies to every layer", () => {
     const starcoder = archOf("bigcode__starcoder2-3b");
     assert.deepEqual(kindLegend(starcoder), [{ type: "sliding_attention", name: "sliding attention", count: 30 }]);
