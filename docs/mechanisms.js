@@ -212,24 +212,42 @@ const gatedDeltaNet = entry("gated_deltanet", [
 const KDA_TENSORS = /(^|\.)self_attn\.(f_a_proj|g_a_proj|b_proj)\.weight$/;
 const KDA_A_LOG = /(^|\.)self_attn\.A_log$/;
 
-const kimiDeltaAttention = entry("kimi_delta_attention", [{
-  name: "Kimi Delta Attention (KDA)", short: "KDA",
-  refs: { kimi_linear: `${TF}/kimi_linear/modeling_kimi_linear.py (KimiLinearDeltaAttention, KimiLinearForgetGate)` },
-  match(c) {
-    if (!c.has(KDA_TENSORS) || !c.has(KDA_A_LOG)) return null;
-    const lac = isObject(c.cfg("linear_attn_config")) ? c.cfg("linear_attn_config") : {};
-    return {
-      layers: c.layersWith(KDA_A_LOG),
-      facts: {
-        heads: first(lac.num_heads, c.firstShape(KDA_A_LOG)?.[2]), headDim: first(lac.head_dim),
-        convKernel: first(lac.short_conv_kernel_size, c.firstShape(/(^|\.)self_attn\.q_conv1d\.weight$/)?.[2]),
-      },
-      keys: ["linear_attn_config", "kda_use_full_proj", "kda_allow_neg_eigval"],
-      tensors: [KDA_TENSORS, KDA_A_LOG, /(^|\.)self_attn\.q_conv1d\.weight$/],
-    };
+const KDA_REFS = { kimi_linear: `${TF}/kimi_linear/modeling_kimi_linear.py (KimiLinearDeltaAttention, KimiLinearForgetGate)` };
+const KDA_KEYS = ["linear_attn_config", "kda_use_full_proj", "kda_allow_neg_eigval"];
+const KDA_CONV = /(^|\.)self_attn\.q_conv1d\.weight$/;
+/** Head count, head size and conv kernel from linear_attn_config, with tensor shapes when it is silent. */
+const kdaFacts = (c, aLog, conv) => {
+  const lac = isObject(c.cfg("linear_attn_config")) ? c.cfg("linear_attn_config") : {};
+  return { heads: first(lac.num_heads, aLog?.[2]), headDim: first(lac.head_dim), convKernel: first(lac.short_conv_kernel_size, conv?.[2]) };
+};
+const kdaExplain = () => "Linear attention with a delta-rule recurrent state, like Gated DeltaNet, but the forget gate has one decay per channel instead of one per head: it is a low-rank projection (f_a_proj then f_b_proj) plus dt_bias, scaled by exp(A_log) and passed through softplus. The write strength is sigmoid(b_proj), q, k and v each get a short causal convolution, and the output is normalised by an RMSNorm gated through g_a_proj and g_b_proj.";
+
+const kimiDeltaAttention = entry("kimi_delta_attention", [
+  {
+    name: "Kimi Delta Attention (KDA)", short: "KDA", refs: KDA_REFS,
+    match(c) {
+      if (!c.has(KDA_TENSORS) || !c.has(KDA_A_LOG)) return null;
+      return {
+        layers: c.layersWith(KDA_A_LOG),
+        facts: kdaFacts(c, c.firstShape(KDA_A_LOG), c.firstShape(KDA_CONV)),
+        keys: KDA_KEYS,
+        tensors: [KDA_TENSORS, KDA_A_LOG, KDA_CONV],
+      };
+    },
+    explain: kdaExplain,
   },
-  explain: () => "Linear attention with a delta-rule recurrent state, like Gated DeltaNet, but the forget gate has one decay per channel instead of one per head: it is a low-rank projection (f_a_proj then f_b_proj) plus dt_bias, scaled by exp(A_log) and passed through softplus. The write strength is sigmoid(b_proj), q, k and v each get a short causal convolution, and the output is normalised by an RMSNorm gated through g_a_proj and g_b_proj.",
-}]);
+  {
+    // The transformers configs that carry linear_attn_config (kimi_linear, glm5_next) build their linear-attention layers as KDA,
+    // and so does Solar Open2 (solar_open2, with kda_* keys beside it), so the config names it without tensors.
+    name: "Kimi Delta Attention (KDA)", short: "KDA", refs: KDA_REFS,
+    match(c) {
+      const layers = c.layerTypes.flatMap((t, i) => (t === "linear_attention" ? [i] : []));
+      if (!isObject(c.cfg("linear_attn_config")) || !layers.length) return null;
+      return { layers, facts: kdaFacts(c, null, null), keys: KDA_KEYS };
+    },
+    explain: kdaExplain,
+  },
+]);
 
 // ---------- sparse_attention ----------
 

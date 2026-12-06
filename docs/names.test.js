@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { MODEL_IDS, archOf } from "../fixtures/models.js";
+import { MODEL_IDS, archOf, sourceOf } from "../fixtures/models.js";
+import { buildArch } from "./arch.js";
 import { ATTN_TYPE, attnNames, glossOf, kindLegend, kindName } from "./names.js";
 
 const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
@@ -21,11 +22,22 @@ describe("names", () => {
     assert.deepEqual(kindLegend(plain), [{ type: "full_attention", name: "full attention", count: 28 }]);
   });
 
-  it("names Gated DeltaNet from the config alone, as the start page cards read it, and leaves other linear layers generic", () => {
+  it("names Gated DeltaNet from the config alone, as the start page cards read it", () => {
     for (const id of ["Qwen__Qwen3-Next-80B-A3B-Instruct", "Qwen__Qwen4-35B-A3B"]) {
       assert.equal(attnNames(archOf(id, { configOnly: true }), "linear_attention").long, "Gated DeltaNet", id);
     }
-    assert.equal(attnNames(archOf("upstage__Solar-Open2-250B", { configOnly: true }), "linear_attention").long, "Linear attention");
+  });
+
+  it("names Kimi Delta Attention from the config alone, by its linear_attn_config", () => {
+    for (const id of ["upstage__Solar-Open2-250B", "moonshotai__Kimi-Linear-48B-A3B-Instruct"]) {
+      assert.equal(attnNames(archOf(id, { configOnly: true }), "linear_attention").long, "Kimi Delta Attention (KDA)", id);
+    }
+  });
+
+  it("leaves a linear layer generic when neither the config nor the tensors name it", () => {
+    const { config } = sourceOf("upstage__Solar-Open2-250B");
+    const { linear_attn_config, kda_use_full_proj, kda_allow_neg_eigval, ...bare } = config;
+    assert.equal(attnNames(buildArch({ repo: "x/y", config: bare, rawConfig: bare, tensors: new Map() }), "linear_attention").long, "Linear attention");
   });
 
   it("names Kimi-Linear's kda_layers Kimi Delta Attention and the rest full attention", () => {
