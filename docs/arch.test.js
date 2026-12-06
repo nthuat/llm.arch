@@ -247,6 +247,29 @@ describe("explanations", () => {
   });
 });
 
+describe("the read-out's norm (Qwen4MoeTextModel.forward ends with hyper_connection_mixer, a GatedResidual with use_combine=False)", () => {
+  const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
+  it("names the chip as the stack names its box, and lists the mixer's hc_norm as its tensor", () => {
+    assert.equal(PARTS.final_norm.label(qwen4), "GR read-out · RMSNorm");
+    assert.match(renderSvg(qwen4, { layer: 3 }), />GR read-out · RMSNorm</);
+    assert.deepEqual(qwen4.globals.final_norm.map((g) => g.pattern), ["model.language_model.hyper_connection_mixer.hc_norm.weight"]);
+    assert.ok(!qwen4.globals.other.some((g) => /hc_norm/.test(g.pattern)));
+  });
+  it("says there is no model.norm and that hc_norm, inside the mixer, is the only norm before the output layer", () => {
+    assert.equal(PARTS.final_norm.explain(qwen4),
+      "There is no separate final norm (no model.norm). The decoder ends in the GR read-out, hyper_connection_mixer: its hc_norm, the only norm before the output layer, "
+      + "RMS-normalises each of the 4 streams of 2,048 values. A learned sigmoid gate (rank 256) then scales every channel, and the streams are averaged into the one "
+      + "2,048-wide vector the output layer reads. The gate's weights, input_mix_weight_down and input_mix_weight_up, are listed under Other tensors.");
+  });
+  it("keeps the final norm of a model that has its own (Qwen3, and Motif-3's model.norm after its mHC streams)", () => {
+    for (const id of ["Qwen__Qwen3-0.6B", "Motif-Technologies__Motif-3"]) {
+      const arch = archOf(id);
+      assert.equal(PARTS.final_norm.label(arch), "Final RMSNorm", id);
+      assert.match(PARTS.final_norm.explain(arch), /^The last RMSNorm before the output projection/, id);
+    }
+  });
+});
+
 describe("the feed-forward part's explanation on an MoE layer", () => {
   it("says how the router picks, cites the router's code, and says the shared expert is gated where it is", () => {
     const qwen4 = archOf("Qwen__Qwen4-35B-A3B");

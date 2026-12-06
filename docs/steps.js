@@ -1,6 +1,6 @@
 // Pure domain: (Arch, config, layer, position) -> the journey of one token through the model. No DOM.
 // Flow registries pick the step builders per layer, so the UI never branches on attention or MLP kind.
-import { DEFAULT_BYTES, addInputs, fmtBytes, fmtInt, fmtParams, gatedFfn, isRouted, normKind, trim } from "./arch.js";
+import { DEFAULT_BYTES, PARTS, addInputs, fmtBytes, fmtInt, fmtParams, gatedFfn, isRouted, normKind, readOut, trim } from "./arch.js";
 import { blockAt, mechanismAt } from "./looks.js";
 
 export const DEFAULT_POSITION = 4096;
@@ -417,7 +417,20 @@ function embedStep({ arch, hidden: h }) {
   });
 }
 
-const finalNormStep = normStep("final_norm", "final_norm", "Final norm", (c) => c.arch.globals.final_norm);
+/** The last norm. Where it is the hyper-connection read-out's hc_norm (Qwen4), it normalises every stream, and the read-out then gates and averages them. */
+function finalNormStep(ctx) {
+  const plain = normStep("final_norm", "final_norm", "Final norm", (c) => c.arch.globals.final_norm)(ctx);
+  const hc = readOut(ctx.arch);
+  if (!hc) return plain;
+  const h = ctx.hidden;
+  const streams = hc.facts.branches ?? "?";
+  const w = weights(ctx.arch.globals.final_norm, h);
+  return {
+    ...plain, title: PARTS.final_norm.label(ctx.arch),
+    ops: [{ label: plain.ops[0].label, from: `x [${streams} × ${h}]`, to: `x_norm [${streams} × ${h}]` }],
+    note: `Reads ${fmtInt(w.params)} norm weights (${fmtBytes(w.bytes)}), hc_norm, and rescales each of the ${streams} streams. The read-out then scales every channel by a sigmoid gate and averages the streams into the ${fmtInt(h)}-wide vector the output layer reads.`,
+  };
+}
 
 function headStep({ arch, hidden: h }) {
   const { vocab } = arch.dims;

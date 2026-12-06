@@ -137,6 +137,17 @@ describe("the router and experts steps say what the MoE panel says", () => {
   });
 });
 
+describe("the last norm of a model that ends in a hyper-connection read-out (Qwen4)", () => {
+  it("is named as the chip names it, normalises every stream with hc_norm's weights, and says the gate and the mean follow", () => {
+    const last = byId(stepsFor(archOf("Qwen__Qwen4-35B-A3B"), sourceOf("Qwen__Qwen4-35B-A3B").config, 3, { position: 10 }), "final_norm");
+    assert.equal(last.title, "GR read-out · RMSNorm");
+    assert.deepEqual(last.ops, [{ label: "RMSNorm", from: "x [4 × 2048]", to: "x_norm [4 × 2048]" }]);
+    assert.equal(last.bytesRead, 8192 * 2);
+    assert.match(last.note, /^Reads 8,192 norm weights \(16 KiB\), hc_norm, and rescales each of the 4 streams\. The read-out then scales every channel by a sigmoid gate and averages the streams into the 2,048-wide vector the output layer reads\.$/);
+    assert.equal(byId(journey(dense(), 0), "final_norm").title, "Final norm");
+  });
+});
+
 describe("per-layer head counts", () => {
   it("reads Q heads from each layer's q_proj, not the config", () => {
     const m = dense(BASE, 128);

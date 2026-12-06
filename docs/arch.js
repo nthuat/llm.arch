@@ -122,6 +122,19 @@ function visionExplain(arch) {
     + `Its output vectors take the place of the embeddings of the image placeholder tokens, before layer 0, so the decoder reads them like any other token.${deep}`;
 }
 
+/** The hyper-connection mechanism, when the checkpoint's only final norm is the norm inside its read-out (hyper_connection_mixer.hc_norm). */
+export const readOut = (arch) =>
+  (arch.globals.final_norm.some((g) => /hyper_connection_mixer\./.test(g.pattern)) ? arch.mechanisms.find((m) => m.id === "hyper_connections") ?? null : null);
+
+/** Qwen4MoeTextGatedResidual.forward with use_combine=False: hc_norm per stream, a low-rank sigmoid gate per channel, the mean of the streams. */
+function readOutExplain(arch) {
+  const { short, facts } = readOut(arch);
+  const hidden = fmtInt(arch.dims.hidden);
+  return `There is no separate final norm (no model.norm). The decoder ends in the ${short} read-out, hyper_connection_mixer: its hc_norm, the only norm before the output layer, `
+    + `RMS-normalises each of the ${facts.branches ?? "?"} streams of ${hidden} values. A learned sigmoid gate (rank ${facts.bottleneckRank ?? "?"}) then scales every channel, and the streams are averaged into the one `
+    + `${hidden}-wide vector the output layer reads. The gate's weights, input_mix_weight_down and input_mix_weight_up, are listed under Other tensors.`;
+}
+
 const normExplain = (arch, where) =>
   `${normKind(arch)} rescales each token's ${fmtInt(arch.dims.hidden)}-dimensional vector to a stable magnitude ${where}, with one learned weight per hidden unit.`;
 
@@ -178,11 +191,12 @@ export const PARTS = {
       return `A lookup table that turns each of the ${fmtInt(arch.dims.vocab)} token ids into a ${fmtInt(arch.dims.hidden)}-dimensional vector.${extra}`;
     },
   },
+  // Qwen4 has no model.norm: its decoder ends in the hyper-connection read-out, whose hc_norm is the only norm before the head.
   final_norm: {
-    label: (arch) => `Final ${normKind(arch)}`, scope: "global", bucket: "core",
-    match: /(^|\.)(norm|final_layernorm|final_layer_norm|final_norm|ln_f|norm_f)\.(weight|bias)$/,
+    label: (arch) => (readOut(arch) ? `${readOut(arch).short} read-out · ${normKind(arch)}` : `Final ${normKind(arch)}`), scope: "global", bucket: "core",
+    match: /(^|\.)(norm|final_layernorm|final_layer_norm|final_norm|ln_f|norm_f)\.(weight|bias)$|(^|\.)hyper_connection_mixer\.hc_norm\.weight$/,
     configKeys: /norm_eps|rms_norm|layer_norm|norm_type/,
-    explain: (arch) => `The last ${normKind(arch)} before the output projection, so the logits are computed from a normalized hidden vector.`,
+    explain: (arch) => (readOut(arch) ? readOutExplain(arch) : `The last ${normKind(arch)} before the output projection, so the logits are computed from a normalized hidden vector.`),
   },
   head: {
     label: () => "Linear output layer", scope: "global", bucket: "embedding",
