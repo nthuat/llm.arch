@@ -151,6 +151,34 @@ function grNormExplain(arch, { facts }, module, into) {
     + `The same module's block_inject gives each stream a scale, 2·sigmoid(block_inject(x) / ${k}), for the add after ${into}.`;
 }
 
+/**
+ * The multi-stream MTP layout (Qwen4): transformers drops mtp.* on load, so this follows vLLM's Qwen4ExpMTP (vllm/models/qwen4_exp/nvidia/mtp.py).
+ * forward (348-368) RMS-normalises the main model's pre-read-out streams as one vector (pre_fc_norm_hidden is hidden × streams wide), applies
+ * fc_hidden to each stream, and passes fc_embedding(pre_fc_norm_embedding(next embedding)) as the pending block output, which the layer's
+ * first mix adds to every stream at weight 1 (nvidia/hyperconnection.py combine_and_mix). It runs layers[spec_step_idx % num_mtp_layers]
+ * (370, 385), then its own hyper_connection_mixer, and keeps that pass's streams for the next draft step. With no embed_tokens or LM head
+ * tensors of its own, eagle/utils.py _should_share gives it the main model's.
+ */
+function streamMtpExplain(arch) {
+  const g = arch.globals.mtp;
+  const has = (re) => g.some((t) => re.test(t.pattern));
+  const normWidth = g.find((t) => /(^|\.)mtp\.pre_fc_norm_hidden\.weight$/.test(t.pattern))?.shapes[0].shape[0];
+  if (!normWidth || !has(/(^|\.)mtp\.fc_hidden\.weight$/) || !has(/(^|\.)mtp\.fc_embedding\.weight$/) || has(/(^|\.)mtp\.(embed_tokens|shared_head|lm_head)\./)) return null;
+  const h = arch.dims.hidden;
+  const streams = h && normWidth % h === 0 ? normWidth / h : "?";
+  const layers = g.filter((t) => /(^|\.)mtp\.layers\.N\.self_attn\.o_proj\.weight$/.test(t.pattern)).flatMap((t) => t.shapes).reduce((n, sh) => n + sh.count, 0) || "?";
+  const attn = has(/mtp\.layers\.N\.self_attn\.indexer\./) ? "QSA attention" : "attention";
+  const ffn = has(/mtp\.layers\.N\.mlp\.experts\./) ? "an MoE feed-forward" : "a feed-forward";
+  const gr = has(/mtp\.layers\.N\.(attn|mlp)_hyper_connection\./) ? ", with gated residuals" : "";
+  const readOut = has(/(^|\.)mtp\.hyper_connection_mixer\./) ? " and reads the streams out with its own hyper_connection_mixer" : "";
+  return "Multi-token prediction, for speculative decoding only: transformers drops these tensors when it loads the model, and vLLM's Qwen4ExpMTP runs them. "
+    + `It takes the ${streams} streams the last layer leaves before the read-out, RMS-normalises all ${fmtInt(normWidth)} values together (pre_fc_norm_hidden), and applies one fc_hidden to each stream. `
+    + "It adds the next token's embedding, after pre_fc_norm_embedding and fc_embedding, to every stream. "
+    + `Then it runs ${layers} layer${layers === 1 ? "" : "s"} of its own (${attn} and ${ffn}${gr})${readOut}; the main model's LM head turns the result into a draft of the token after next. `
+    + "It has no embedding or LM head of its own. One pass drafts one token; for more, vLLM runs "
+    + `${layers === 1 ? "the same layer" : "its next layer"} again on the streams the pass left. It is not on the main forward path.`;
+}
+
 const normExplain = (arch, where) =>
   `${normKind(arch)} rescales each token's ${fmtInt(arch.dims.hidden)}-dimensional vector to a stable magnitude ${where}, with one learned weight per hidden unit.`;
 
@@ -158,7 +186,8 @@ export const PARTS = {
   mtp: {
     label: () => "MTP head", scope: "global", side: true, bucket: "mtp",
     match: /(^|\.)mtp/, configKeys: /mtp|nextn|speculative/,
-    explain: () => "Multi-token prediction: an extra prediction head with its own transformer layer. It is used for speculative decoding to draft several tokens ahead, and it is not on the main forward path.",
+    explain: (arch) => streamMtpExplain(arch)
+      ?? "Multi-token prediction: an extra prediction head with its own transformer layer. It is used for speculative decoding to draft several tokens ahead, and it is not on the main forward path.",
   },
   vision: {
     label: () => "Vision tower", scope: "global", side: true, bucket: "vision",

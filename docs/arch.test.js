@@ -222,6 +222,27 @@ describe("MTP layers stored after the decoder layers (DeepSeek-V3, GLM-4.5)", ()
   });
 });
 
+describe("the MTP head's words (vLLM's Qwen4ExpMTP, vllm/models/qwen4_exp/nvidia/mtp.py; transformers drops mtp.* on load)", () => {
+  const qwen4 = PARTS.mtp.explain(archOf("Qwen__Qwen4-35B-A3B"));
+  it("says what it reads: the pre-read-out streams, normed as one vector, and the next token's embedding (forward, 348-368)", () => {
+    assert.match(qwen4, /It takes the 4 streams the last layer leaves before the read-out, RMS-normalises all 8,192 values together \(pre_fc_norm_hidden\), and applies one fc_hidden to each stream\./);
+    assert.match(qwen4, /It adds the next token's embedding, after pre_fc_norm_embedding and fc_embedding, to every stream\./);
+  });
+  it("says what it runs and that it borrows the main model's embedding and LM head (eagle/utils.py _should_share)", () => {
+    assert.match(qwen4, /Then it runs 1 layer of its own \(QSA attention and an MoE feed-forward, with gated residuals\) and reads the streams out with its own hyper_connection_mixer; the main model's LM head turns the result into a draft of the token after next\./);
+    assert.match(qwen4, /It has no embedding or LM head of its own\./);
+  });
+  it("drafts one token per pass, the same layer run again for more (layers[spec_step_idx % num_mtp_layers]), not several at once", () => {
+    assert.match(qwen4, /One pass drafts one token; for more, vLLM runs the same layer again on the streams the pass left\./);
+    assert.doesNotMatch(qwen4, /several tokens ahead/);
+  });
+  it("keeps the general words for the families whose MTP code was not read", () => {
+    for (const id of ["deepseek-ai__DeepSeek-V3", "Qwen__Qwen3-Next-80B-A3B-Instruct", "Motif-Technologies__Motif-3"]) {
+      assert.match(PARTS.mtp.explain(archOf(id)), /^Multi-token prediction: an extra prediction head with its own transformer layer\./, id);
+    }
+  });
+});
+
 describe("explanations", () => {
   const text = (arch, part, layer = 0) => PARTS[part].explain(arch, arch.layers[layer]);
   it("GQA states the group size and KV cache saving", () => {
