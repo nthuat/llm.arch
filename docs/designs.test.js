@@ -31,23 +31,34 @@ const qwen4 = (() => {
 
 describe("designsOf", () => {
   it("splits a hybrid model into the layers that draw the same diagram", () => {
-    const [first, second] = designsOf(qwen4);
-    assert.equal(designsOf(qwen4).length, 2);
-    assert.deepEqual(second.layers, range(40).filter((i) => i % 4 === 3));
-    assert.equal(first.layers.length, 30);
+    const [first, , third] = designsOf(qwen4);
+    assert.equal(designsOf(qwen4).length, 3);
+    assert.deepEqual(third.layers, range(40).filter((i) => i % 4 === 3));
+    assert.equal(first.layers.length, 29);
     assert.equal(first.layers[0], 0);
     assert.equal(first.label, "Gated DeltaNet → MoE");
-    assert.equal(second.label, "QSA → MoE");
+    assert.equal(third.label, "QSA → MoE");
   });
 
-  it("ignores a mechanism the diagram draws on every layer, such as a one-layer global module", () => {
-    assert.equal(designOf(qwen4, 1).layers.includes(0), true);
+  it("gives the one layer that holds the n-gram input its own design, named like its neighbours", () => {
+    const [plain, holder] = designsOf(qwen4);
+    assert.deepEqual(holder.layers, [1]);
+    assert.equal(holder.label, plain.label);
+    assert.equal(designOf(qwen4, 0), plain);
+    assert.equal(designOf(qwen4, 1), holder);
+  });
+
+  it("ignores a mechanism the diagram draws on every layer, such as extra embedding tables", () => {
+    const tables = { ...qwen4, mechanisms: qwen4.mechanisms.filter((m) => m.id !== "ngram_embedding").concat(mech("extra_embedding", "N-gram or per-layer embedding", "N-gram", [1])) };
+    assert.equal(designsOf(tables).length, 2);
+    assert.equal(designOf(tables, 1).layers.includes(0), true);
   });
 
   it("says what sets each design apart", () => {
-    const [first, second] = designsOf(qwen4);
+    const [first, holder, third] = designsOf(qwen4);
     assert.deepEqual(first.traits, ["recurrent state, no KV cache", "no RoPE"]);
-    assert.deepEqual(second.traits, ["sparse attention", "QK-Norm", "partial RoPE"]);
+    assert.deepEqual(holder.traits, ["recurrent state, no KV cache", "no RoPE", "N-gram embedding"]);
+    assert.deepEqual(third.traits, ["sparse attention", "QK-Norm", "partial RoPE"]);
   });
 
   it("gives a model with one design a single design", () => {
@@ -86,6 +97,11 @@ describe("changes", () => {
 
   it("is empty between layers of one design", () => {
     assert.deepEqual(changes(qwen4, 3, 7), []);
+  });
+
+  it("names the n-gram embedding a layer gains over its neighbour, and loses going back", () => {
+    assert.deepEqual(changes(qwen4, 0, 1), ["N-gram embedding"]);
+    assert.deepEqual(changes(qwen4, 1, 2), ["no N-gram embedding"]);
   });
 
   it("names the feed-forward change", () => {

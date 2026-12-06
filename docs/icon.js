@@ -27,6 +27,22 @@ function box(T, y, color, label, { x = BOX.x, w = BOX.w } = {}) {
     + text(T, x + w / 2, y + BOX.h / 2 + size * 0.35, label, { size: f1(size), weight: 700, anchor: "middle" });
 }
 
+const BAND_H = 28;
+
+/**
+ * A side input at the start of the layer, below the skip's tap `y0`: an add on the stream and a small box beside it with a row of tokens in it.
+ * It has no text, which a thumbnail could not carry at this size; the design card names it.
+ */
+function inputBand(T, y0) {
+  const ay = y0 + 8 + ADD_R;
+  const x = CX + ADD_R + 8;
+  const cells = [0, 1, 2].map((i) => rect(x + 8 + i * 10, ay - 3.5, 7, 7, { fill: i === 2 ? T.amber : tint(T.op.embed, 0.75), rx: 1.5 })).join("");
+  return line(CX + ADD_R, ay, x, ay, tint(T.muted, 0.75), 1.4)
+    + rect(x, ay - 10, ICON_W - 6 - x, 20, { fill: T.paper, rx: 6 })
+    + rect(x, ay - 10, ICON_W - 6 - x, 20, { fill: wash(T, T.op.embed, 0.22), stroke: tint(T.op.embed, 0.9), sw: 1.5, rx: 6 })
+    + cells + add(T, ay);
+}
+
 /**
  * The icon for layer `layerIndex`, laid out the way the layer joins the residual stream (arch.js BLOCKS).
  * @returns {{ w: number, h: number, svg: string }}
@@ -50,7 +66,8 @@ function sequentialIcon(arch, layer, T) {
   const add1 = norm2 + NORM.h + 8 + ADD_R;
   const attnTop = add1 + ADD_R + 8 + post;
   const norm1 = attnTop + BOX.h + 7;
-  const h = Math.ceil(norm1 + NORM.h + 9);
+  const input = collect(arch, layer.index, "input").length > 0;
+  const h = Math.ceil(norm1 + NORM.h + 9) + (input ? BAND_H : 0);
   const tap1 = norm1 + NORM.h + 4;
   const tap2 = norm2 + NORM.h + 4;
 
@@ -64,6 +81,7 @@ function sequentialIcon(arch, layer, T) {
     stream(0), skip(tap1, add1), skip(tap2, add2),
     norm(T, norm1), box(T, attnTop, kindColor(T, layer.attnType), attnTag(arch, layer.attnType)), postNorm(attnTop), add(T, add1),
     norm(T, norm2), box(T, ffnTop, T.op.ffn, layer.mlpType === "moe" ? "MoE" : "FFN"), postNorm(ffnTop), add(T, add2),
+    input ? inputBand(T, tap1) : "",
   ].join("");
   return { w: ICON_W, h, svg };
 }
@@ -84,8 +102,10 @@ function parallelIcon(arch, layer, T) {
   const boxTop = merge + 6;
   const normTop = boxTop + BOX.h + (two ? 7 : 12);
   const split = two ? normTop + NORM.h + 6 : boxTop + BOX.h + 6;
-  const h = Math.ceil((two ? split : normTop + NORM.h) + 9);
-  const tap = h - 5;
+  const input = collect(arch, layer.index, "input").length > 0;
+  const base = Math.ceil((two ? split : normTop + NORM.h) + 9);
+  const h = base + (input ? BAND_H : 0);
+  const tap = base - 5;
   const ink = tint(T.muted, 0.75);
   const wire = (d) => `<path d="${d}" fill="none" stroke="${ink}" stroke-width="1.4"/>`;
   const norms = two ? [xa, xf].map((x) => norm(T, normTop, x - normW / 2, normW)) : [norm(T, normTop)];
@@ -99,6 +119,7 @@ function parallelIcon(arch, layer, T) {
     box(T, boxTop, kindColor(T, layer.attnType), attnTag(arch, layer.attnType), { x: BOX.x, w: LANE.w }),
     box(T, boxTop, T.op.ffn, layer.mlpType === "moe" ? "MoE" : "FFN", { x: BOX.x + LANE.w + LANE.gap, w: LANE.w }),
     add(T, add2),
+    input ? inputBand(T, tap) : "",
   ].join("");
   return { w: ICON_W, h, svg };
 }

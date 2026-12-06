@@ -17,8 +17,10 @@ const num = (v) => (typeof v === "number" ? n(v) : v);
  * - inset:   the illustration row in a panel: "mask" | "state" | "streams".
  * - streams: the residual path is drawn as this many parallel lines: { n, short, title, read, write }; n is null when the checkpoint does not say.
  * - embed:   text added to the embedding box's sub-label.
+ * - input:   a box beside the block that reads the token ids and adds its output to the residual streams where the layer starts:
+ *            { part, title, sub, gloss }. `part` is the PARTS id the box opens and the station the step view crosses.
  * - global:  the mechanism draws on every layer, whichever layer is selected.
- * @typedef {{ tag?: Function, fact?: Function, rows?: Function, inset?: "mask" | "state" | "streams", streams?: Function, embed?: Function, global?: boolean }} Look
+ * @typedef {{ tag?: Function, fact?: Function, rows?: Function, inset?: "mask" | "state" | "streams" | "ngram", streams?: Function, embed?: Function, input?: Function, global?: boolean }} Look
  */
 
 const have = (f, ...keys) => keys.every((k) => f[k] !== undefined && f[k] !== null);
@@ -100,6 +102,19 @@ export const LOOKS = {
     rows: (m, { arch }) => [{ after: "attn", label: `Post-attention ${normKind(arch)}` }, { after: "ffn", label: `Post-feed-forward ${normKind(arch)}` }],
   },
   ngram_embedding: {
+    inset: "ngram",
+    input: (m) => {
+      const f = m.facts;
+      const grams = have(f, "ngramSize") ? `2–${f.ngramSize}-grams` : "n-grams";
+      return {
+        part: "ngram", title: "N-gram embedding",
+        sub: `${have(f, "tableParams") ? fmtParams(f.tableParams) : "?"} table · ${grams} × ${f.hashHeadsPerOrder ?? "?"} heads`,
+        gloss: have(f, "ngramSize") ? `hashes each token with the 1–${f.ngramSize - 1} before it` : "hashes each token with those before it",
+      };
+    },
+  },
+  // Tables with no module in a layer to read them: they show only as extra size on the token embedding.
+  extra_embedding: {
     global: true,
     embed: (m) => (have(m.facts, "tableParams") ? ` · + n-gram ${fmtParams(m.facts.tableParams)}` : " · + n-gram"),
   },
@@ -128,6 +143,15 @@ export function looksAt(arch, layerIndex) {
 
 /** The detected mechanism with this id on this layer, or null. */
 export const mechanismAt = (arch, layerIndex, id) => mechanismsAt(arch, layerIndex).find((m) => m.id === id) ?? null;
+
+/**
+ * The block of one layer: the arch's block, with the part of each side input the layer begins with ahead of its first station.
+ * It is the arch's own block when the layer has none.
+ */
+export function blockAt(arch, layerIndex) {
+  const inputs = collect(arch, layerIndex, "input");
+  return inputs.length ? { ...arch.block, stations: [...inputs.map((i) => i.part), ...arch.block.stations] } : arch.block;
+}
 
 /** Everything one field of the looks has to say about a layer, flattened: [] where nothing applies. */
 export function collect(arch, layerIndex, field) {

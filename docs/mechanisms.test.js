@@ -204,14 +204,25 @@ describe("hyper_connections", () => {
 describe("ngram_embedding", () => {
   const shards = { "model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight": [10, 4], "model.layers.1.ple.ple_embedding.ngram_embedding.shard_1.weight": [10, 4] };
   it("sums the table shards, reports the layer, and converts the config's 1-based layer id", () => {
-    const m = only(detect({ ngram_size: 3, heads_per_ngram: 2, ple_layer_ids: [2] }, { ...layers(4), ...shards }), "ngram_embedding");
+    const m = only(detect({ ngram_size: 3, heads_per_ngram: 2, ple_layer_ids: [2], ple_conv_kernel_size: 4 }, { ...layers(4), ...shards }), "ngram_embedding");
     assert.deepEqual(m.layers, [1]);
     assert.equal(m.facts.tableParams, 80);
     assert.equal(m.facts.tableShards, 2);
     assert.equal(m.facts.ngramOrders, "2 to 3");
+    assert.equal(m.facts.ngramSize, 3);
+    assert.equal(m.facts.convKernel, 4);
     assert.match(m.explain, /zero-based decoder layer index 1/);
   });
   it("is absent without n-gram tables", () => assert.equal(only(detect({ ngram_size: 3 }, layers(4)), "ngram_embedding"), undefined));
+  it("leaves tables with no module to a mechanism of their own, so the two never both show", () => {
+    const all = detect({ ngram_size: 3 }, { ...layers(4), ...shards });
+    assert.equal(only(all, "extra_embedding"), undefined);
+    const bare = detect({}, { ...layers(4), "model.language_model.embed_tokens_per_layer.weight": [10, 4] });
+    assert.equal(only(bare, "ngram_embedding"), undefined);
+    assert.equal(only(bare, "extra_embedding").name, "N-gram or per-layer embedding");
+    assert.equal(only(bare, "extra_embedding").facts.tableParams, 40);
+    assert.equal(only(bare, "extra_embedding").ref, "tensor names only");
+  });
 });
 
 describe("output_gate", () => {

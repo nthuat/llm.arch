@@ -79,6 +79,29 @@ describe("the block icon", () => {
   });
 });
 
+describe("the icon of a layer that begins with a side input (Qwen4 layer 1)", () => {
+  const T = THEMES.day;
+  const plainIcon = iconOf(qwen4, 0, T);
+  const holder = iconOf(qwen4, 1, T);
+  it("adds a box in the embedding colour beside a third add, below the skip's tap, and no text", () => {
+    assert.ok(holder.h > plainIcon.h + 20 && holder.h / holder.w < 1.7, `${holder.w}×${holder.h}`);
+    assert.equal(count(holder.svg, /<circle /g), count(plainIcon.svg, /<circle /g) + 1);
+    assert.ok(holder.svg.includes(`stroke="${tint(T.op.embed, 0.9)}"`));
+    assert.ok(!plainIcon.svg.includes(`stroke="${tint(T.op.embed, 0.9)}"`));
+    assert.deepEqual(labels(holder.svg), ["GDN", "MoE"]);
+  });
+  it("looks the same as its neighbours on every other layer", () => {
+    assert.equal(iconOf(qwen4, 2, T).svg, plainIcon.svg);
+    assert.notEqual(holder.svg, plainIcon.svg);
+  });
+  it("is drawn for a parallel layer too", () => {
+    const phi = archOf("microsoft__phi-2");
+    const withInput = { ...phi, mechanisms: [...phi.mechanisms, { id: "ngram_embedding", name: "N-gram embedding", short: "N-gram", layers: [0], facts: {} }] };
+    assert.equal(iconOf(withInput, 0, T).h, iconOf(phi, 0, T).h + 28);
+    assert.equal(count(iconOf(withInput, 0, T).svg, /<circle /g), 2);
+  });
+});
+
 describe("the icon of a parallel layer", () => {
   const ys = (svg) => [...svg.matchAll(/<text [^>]*y="([\d.]+)"/g)].map((m) => Number(m[1]));
   const xs = (svg) => [...svg.matchAll(/<text x="([\d.]+)"/g)].map((m) => Number(m[1]));

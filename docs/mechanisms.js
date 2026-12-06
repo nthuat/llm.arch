@@ -5,7 +5,7 @@
 // file. When a checkpoint's own model_type was not read but its tensor layout matches a file that was, `ref` says so.
 
 /**
- * @typedef {"qk_norm"|"partial_rope"|"gated_deltanet"|"kimi_delta_attention"|"sparse_attention"|"hyper_connections"|"ngram_embedding"|"output_gate"|"sandwich_norm"|"attention_sinks"|"mla"} MechanismId
+ * @typedef {"qk_norm"|"partial_rope"|"gated_deltanet"|"kimi_delta_attention"|"sparse_attention"|"hyper_connections"|"ngram_embedding"|"extra_embedding"|"output_gate"|"sandwich_norm"|"attention_sinks"|"mla"} MechanismId
  * @typedef {Object} Mechanism
  * @property {MechanismId} id
  * @property {string} name     full display name
@@ -393,25 +393,28 @@ const ngramEmbedding = entry("ngram_embedding", [
       return {
         layers: c.layersWith(NGRAM_QWEN4),
         facts: {
-          ngramOrders: orders ? `2 to ${orders}` : null, hashHeadsPerOrder: first(c.cfg("heads_per_ngram")),
+          ngramOrders: orders ? `2 to ${orders}` : null, ngramSize: orders, hashHeadsPerOrder: first(c.cfg("heads_per_ngram")),
           configLayerIds: Array.isArray(ids) ? ids.join(", ") : null,
           tableParams: c.params(NGRAM_QWEN4), tableShards: c.count(NGRAM_QWEN4), embedDim: first(c.cfg("ple_embed_dim")),
+          convKernel: first(c.cfg("ple_conv_kernel_size")),
         },
-        keys: ["ngram_size", "heads_per_ngram", "ple_layer_ids", "ple_embed_dim", "ngram_vocab_size_base"],
+        keys: ["ngram_size", "heads_per_ngram", "ple_layer_ids", "ple_embed_dim", "ple_conv_kernel_size", "ngram_vocab_size_base"],
         tensors: [NGRAM_QWEN4, /(^|\.)ple\.(key_proj|value_proj)\.weight$/],
       };
     },
     explain: (f) => `Each token is combined with the previous one or two tokens (n-grams of ${f.ngramOrders ?? "?"} tokens), hashed into ${f.hashHeadsPerOrder ?? "?"} independent table lookups per order, and the looked-up vectors are concatenated. In the layer that has this module, the vector is gated against every residual branch and passed through a dilated depthwise convolution before it is added. The config counts layers from 1 (ple_layer_ids), so these tensors sit at zero-based decoder layer index ${f.configLayerIds ? Number(String(f.configLayerIds).split(",")[0]) - 1 : "?"}.`,
   },
-  {
-    name: "N-gram or per-layer embedding", short: "N-gram", tensorsOnly: true,
-    match(c) {
-      if (!c.has(NGRAM_ANY)) return null;
-      return { layers: c.layersWith(NGRAM_ANY), facts: { tableParams: c.params(NGRAM_ANY), tables: c.count(NGRAM_ANY) }, keys: ["ngram_size"], tensors: [NGRAM_ANY] };
-    },
-    explain: () => "The checkpoint holds extra embedding tables beyond the token embedding (n-gram or per-layer lookups). The tensors are the only evidence; no modeling code was found for this layout.",
-  },
 ]);
+
+// A checkpoint with extra embedding tables and no module in a layer to read them: only the tables show, on the token embedding.
+const extraEmbedding = entry("extra_embedding", [{
+  name: "N-gram or per-layer embedding", short: "N-gram", tensorsOnly: true,
+  match(c) {
+    if (!c.has(NGRAM_ANY) || c.has(NGRAM_QWEN4)) return null;
+    return { layers: c.layersWith(NGRAM_ANY), facts: { tableParams: c.params(NGRAM_ANY), tables: c.count(NGRAM_ANY) }, keys: ["ngram_size"], tensors: [NGRAM_ANY] };
+  },
+  explain: () => "The checkpoint holds extra embedding tables beyond the token embedding (n-gram or per-layer lookups). The tensors are the only evidence; no modeling code was found for this layout.",
+}]);
 
 // ---------- output_gate ----------
 
@@ -598,7 +601,7 @@ const mla = entry("mla", [
 // ---------- registry ----------
 
 /** One entry per mechanism id, in display order. */
-export const MECHANISMS = [qkNorm, partialRope, gatedDeltaNet, kimiDeltaAttention, sparseAttention, hyperConnections, ngramEmbedding, outputGate, sandwichNorm, attentionSinks, mla];
+export const MECHANISMS = [qkNorm, partialRope, gatedDeltaNet, kimiDeltaAttention, sparseAttention, hyperConnections, ngramEmbedding, extraEmbedding, outputGate, sandwichNorm, attentionSinks, mla];
 
 /** @returns {Mechanism[]} in registry order */
 export function detectMechanisms(source, arch) {

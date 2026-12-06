@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MODEL_IDS, archOf } from "../fixtures/models.js";
-import { LOOKS, collect, looksAt, mechanismAt } from "./looks.js";
+import { LOOKS, blockAt, collect, looksAt, mechanismAt } from "./looks.js";
 
 const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
 const gptOss = archOf("openai__gpt-oss-20b");
@@ -10,12 +10,14 @@ const text = (facts) => facts.map((f) => f.text.replace(/[[\]{}]/g, "")).join(" 
 
 describe("looksAt", () => {
   it("lists the mechanisms of a softmax layer and of a linear layer separately", () => {
-    assert.deepEqual(ids(qwen4, 3).filter((id) => id !== "hyper_connections"), ["sparse_attention", "qk_norm", "partial_rope", "output_gate", "ngram_embedding"]);
-    assert.deepEqual(ids(qwen4, 0).filter((id) => id !== "hyper_connections"), ["gated_deltanet", "ngram_embedding"]);
+    assert.deepEqual(ids(qwen4, 3).filter((id) => id !== "hyper_connections"), ["sparse_attention", "qk_norm", "partial_rope", "output_gate"]);
+    assert.deepEqual(ids(qwen4, 0).filter((id) => id !== "hyper_connections"), ["gated_deltanet"]);
+    assert.deepEqual(ids(qwen4, 1).filter((id) => id !== "hyper_connections"), ["gated_deltanet", "ngram_embedding"]);
   });
 
   it("draws a global mechanism on every layer, and joins the sliding window to a sliding layer", () => {
-    for (const layer of [0, 3, 39]) assert.ok(ids(qwen4, layer).includes("ngram_embedding"));
+    const tables = { ...qwen4, mechanisms: [{ id: "extra_embedding", name: "N-gram or per-layer embedding", short: "N-gram", layers: [1], facts: { tableParams: 5e9 } }] };
+    for (const layer of [0, 3, 39]) assert.deepEqual(collect(tables, layer, "embed"), [" · + n-gram 5.00B"]);
     assert.ok(ids(gptOss, 0).includes("sliding_window"));
     assert.ok(!ids(gptOss, 1).includes("sliding_window"));
   });
@@ -92,7 +94,30 @@ describe("numbers in facts", () => {
 });
 
 describe("LOOKS", () => {
-  it("marks only the n-gram table as global", () => {
-    assert.deepEqual(Object.keys(LOOKS).filter((id) => LOOKS[id].global), ["ngram_embedding"]);
+  it("marks only the tables with no module as global", () => {
+    assert.deepEqual(Object.keys(LOOKS).filter((id) => LOOKS[id].global), ["extra_embedding"]);
+  });
+});
+
+describe("a side input at the start of a layer", () => {
+  it("is the n-gram embedding on layer 1 of Qwen4 and on no other layer", () => {
+    const [input] = collect(qwen4, 1, "input");
+    assert.equal(input.part, "ngram");
+    assert.equal(input.title, "N-gram embedding");
+    assert.equal(input.sub, "20.48B table · 2–3-grams × 8 heads");
+    assert.equal(input.gloss, "hashes each token with the 1–2 before it");
+    for (const layer of [0, 2, 3, 39]) assert.deepEqual(collect(qwen4, layer, "input"), []);
+  });
+  it("takes its numbers from the checkpoint, and writes ? for one it lacks", () => {
+    const bare = { ...qwen4, mechanisms: qwen4.mechanisms.map((m) => (m.id === "ngram_embedding" ? { ...m, facts: {} } : m)) };
+    assert.equal(collect(bare, 1, "input")[0].sub, "? table · n-grams × ? heads");
+    const four = { ...qwen4, mechanisms: qwen4.mechanisms.map((m) => (m.id === "ngram_embedding" ? { ...m, facts: { ...m.facts, ngramSize: 4, hashHeadsPerOrder: 6 } } : m)) };
+    assert.equal(collect(four, 1, "input")[0].sub, "20.48B table · 2–4-grams × 6 heads");
+    assert.match(collect(four, 1, "input")[0].gloss, /the 1–3 before it/);
+  });
+  it("puts its part ahead of the block's stations on that layer only", () => {
+    assert.deepEqual(blockAt(qwen4, 1).stations, ["ngram", "norm1", "attn", "add1", "norm2", "ffn", "add2"]);
+    assert.equal(blockAt(qwen4, 0), qwen4.block);
+    assert.deepEqual(blockAt(qwen4, 1).skips, qwen4.block.skips);
   });
 });

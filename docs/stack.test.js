@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MODEL_IDS, archOf } from "../fixtures/models.js";
+import { BLOCKS } from "./arch.js";
 import { designsOf } from "./designs.js";
+import { blockAt } from "./looks.js";
 import { waypointsOf } from "./scene.js";
 import { COLUMN_W, STACK_W, blockRuns, columnGeometry, stackOf } from "./stack.js";
-import { THEMES } from "./svg.js";
+import { THEMES, tint } from "./svg.js";
 
 const T = THEMES.day;
 const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
@@ -108,6 +110,74 @@ describe("the stack", () => {
   });
 });
 
+describe("the n-gram input at the start of a layer (Qwen4 layer 1)", () => {
+  const holder = stackOf(qwen4, 1, T);
+  const g = holder.geometry;
+  const y = (path) => Number(path.match(/^M[\d.]+ ([\d.]+)/)[1]);
+  it("draws one solid, clickable box on that layer and none on the others, and nothing on the token embedding", () => {
+    assert.equal(count(holder.svg, /data-part="ngram"/g), 1);
+    for (const layer of [0, 2, 3, 39]) assert.doesNotMatch(stackOf(qwen4, layer, T).svg, /data-part="ngram"|N-gram embedding/);
+    for (const layer of [0, 1, 3]) assert.doesNotMatch(stackOf(qwen4, layer, T).svg, /n-gram 20/);
+    const group = holder.svg.match(/<g data-part="ngram".*?<\/g>/s)[0];
+    assert.match(group, />N-gram embedding</);
+    assert.match(group, /20\.48B table/);
+    assert.match(group, /2–3-grams × 8 heads/);
+    assert.match(group, /hashes each token/);
+    assert.ok(group.includes(`stroke="${tint(T.op.embed, 0.85)}"`), "in the embedding colour");
+    assert.doesNotMatch(group, /stroke-dasharray/);
+  });
+  it("feeds the box from a token-ids stub and joins its output to the streams with an add", () => {
+    assert.equal(count(holder.svg, />token ids</g), 2);
+    assert.equal(count(holder.svg, /<circle [^>]*r="8"/g), 3);
+    assert.equal(count(stackOf(qwen4, 0, T).svg, /<circle [^>]*r="8"/g), 2);
+    assert.match(holder.svg, />adds to all 4 streams</);
+    assert.equal(count(stackOf(qwen4, 0, T).svg, />token ids</g), 1);
+  });
+  it("puts the add below the skip's tap, so the skip carries the sum, and the box beside the streams", () => {
+    const [bx, by, bw, bh] = g.blocks.ngram;
+    assert.ok(bx - bw / 2 > g.cx + 8 && bx + bw / 2 < g.cx + 170, "the box stands right of the streams, inside the block");
+    assert.ok(y(g.skips.add1) < by, "the skip leaves the streams above the add");
+    assert.ok(by > g.blocks.norm1[1], "below the first norm");
+    const [stubTop, boxBottom, route] = g.hops.ngram;
+    assert.ok(stubTop > boxBottom && boxBottom > by, "the hop runs up from the stub to the box");
+    assert.equal(route.match(/M/g).length, 2);
+    assert.match(route, new RegExp(`H${g.cx + 8}$`), "and ends on the add");
+  });
+  it("makes the block taller by the room the input needs and moves nothing above it relative to itself", () => {
+    const bare = stackOf(qwen4, 0, T).geometry;
+    const room = holder.h - stackOf(qwen4, 0, T).h;
+    assert.ok(room > 100 && room < 200, `${room}`);
+    for (const wp of ["norm1", "attn", "ffn", "add2"]) assert.equal(g.blocks[wp][1] - g.blocks.attn[1], bare.blocks[wp][1] - bare.blocks.attn[1], wp);
+  });
+  it("anchors the box's connector on its right edge, and leaves a thumbnail's gloss out", () => {
+    const { anchors } = holder;
+    assert.ok(anchors.ngram.x > g.blocks.ngram[0] && anchors.ngram.h > 40);
+    assert.ok(stackOf(qwen4, 1, T, { glosses: false }).h < holder.h);
+    assert.doesNotMatch(stackOf(qwen4, 1, T, { glosses: false }).svg, /hashes each token/);
+  });
+  it("gives the step view the box and the hop its waypoint needs, in the step view's frame", () => {
+    const col = columnGeometry(qwen4, 1);
+    for (const wp of waypointsOf(blockAt(qwen4, 1))) {
+      assert.equal(col.blocks[wp].length, 4, wp);
+      assert.ok(col.hops[wp][0] > col.hops[wp][1], wp);
+    }
+    assert.equal(col.blocks.ngram[0], stackOf(qwen4, 1, T, { glosses: false }).geometry.blocks.ngram[0] + 40);
+    assert.match(col.hops.ngram[2], /^M[\d.]+ [\d.]+V[\d.]+M[\d.]+ [\d.]+H[\d.]+$/);
+    assert.equal(columnGeometry(qwen4, 0).blocks.ngram, undefined);
+  });
+  it("draws the same input in a parallel block, beside its lanes", () => {
+    const phi = archOf("microsoft__phi-2");
+    const withInput = { ...phi, mechanisms: [...phi.mechanisms, { id: "ngram_embedding", name: "N-gram embedding", short: "N-gram", layers: [0], facts: { tableParams: 1e9, ngramSize: 3, hashHeadsPerOrder: 4, embedDim: 64 } }] };
+    const { svg, geometry } = stackOf(withInput, 0, T);
+    assert.equal(count(svg, /data-part="ngram"/g), 1);
+    const [, by] = geometry.blocks.ngram;
+    assert.ok(by > geometry.blocks.norm1[1], "below the norm");
+    for (const wp of waypointsOf(blockAt(withInput, 0))) assert.ok(geometry.blocks[wp] && geometry.hops[wp], wp);
+    assert.equal(blockAt(withInput, 0).kind, BLOCKS.parallel.kind);
+    assert.doesNotMatch(svg, /undefined|NaN/);
+  });
+});
+
 describe("a parallel block", () => {
   const phi = archOf("microsoft__phi-2");
   const pythia = archOf("EleutherAI__pythia-160m");
@@ -149,7 +219,7 @@ describe("column geometry", () => {
           for (const glosses of [true, false]) {
             const { geometry: g, w, h, svg } = stackOf(arch, layer, T, { glosses });
             assert.doesNotMatch(svg, /undefined|NaN|\[object/);
-            for (const wp of waypointsOf(arch.block)) {
+            for (const wp of waypointsOf(blockAt(arch, layer))) {
               const [cx, cy, bw, bh] = g.blocks[wp];
               assert.ok(cx - bw / 2 >= 0 && cx + bw / 2 <= w && cy - bh / 2 >= 0 && cy + bh / 2 <= h, `${wp} of layer ${layer} lies inside the column`);
               const [from, to] = g.hops[wp];

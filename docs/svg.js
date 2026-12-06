@@ -93,6 +93,17 @@ export function wrapRich(s, size, width) {
   return lines;
 }
 
+/** A mono string cut at its " · " joints into lines no wider than `width` at `size`, so a long one wraps instead of running past its box. */
+export function wrapJoints(s, size, width) {
+  const lines = [];
+  for (const part of s.split(" · ")) {
+    const last = lines.at(-1);
+    if (last && monoW(`${last} · ${part}`, size) <= width) lines[lines.length - 1] = `${last} · ${part}`;
+    else lines.push(part);
+  }
+  return lines;
+}
+
 export const line = (x1, y1, x2, y2, stroke, w = 1, extra = "") =>
   `<line x1="${f1(x1)}" y1="${f1(y1)}" x2="${f1(x2)}" y2="${f1(y2)}" stroke="${stroke}" stroke-width="${w}"${extra}/>`;
 
@@ -100,6 +111,8 @@ export const rect = (x, y, w, h, { fill = "none", stroke = "none", sw = 1, rx = 
   `<rect x="${f1(x)}" y="${f1(y)}" width="${f1(w)}" height="${f1(h)}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`;
 
 export const arrowUp = (x, y, color) => `<path d="M${f1(x - 3.5)} ${f1(y + 6)} L${f1(x)} ${f1(y)} L${f1(x + 3.5)} ${f1(y + 6)} Z" fill="${color}"/>`;
+
+export const arrowLeft = (x, y, color) => `<path d="M${f1(x + 6)} ${f1(y - 3.5)} L${f1(x)} ${f1(y)} L${f1(x + 6)} ${f1(y + 3.5)} Z" fill="${color}"/>`;
 
 /** A small outlined label. Returns its width so a row of them can be centred. */
 export function pill(T, x, y, label, color, { size = FONT.label, anchor = "start" } = {}) {

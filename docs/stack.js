@@ -4,7 +4,7 @@
 import { PARTS, ffnAct, fmtInt, normKind } from "./arch.js";
 import { collect, looksAt } from "./looks.js";
 import { attnNames, glossOf } from "./names.js";
-import { FONT, THEMES, arrowUp, clickable, esc, f1, kindColor, line, monoW, pill, rect, text, tint, wash, wrapRich } from "./svg.js";
+import { FONT, THEMES, arrowLeft, arrowUp, clickable, esc, f1, kindColor, line, monoW, pill, rect, text, tint, wash, wrapJoints, wrapRich } from "./svg.js";
 
 /** The column's width, and where its centre line runs. */
 export const COLUMN_W = 376;
@@ -131,7 +131,9 @@ function box(T, { cx = CX, top, w, h, color, title, sub, gloss, strong = false, 
  *   The step-through contract, for the waypoints of scene.js waypointsOf(arch.block): blocks[waypoint] = [cx, cy, w, h];
  *   hops[waypoint] = [fromY, toY] along x = cx, or [fromY, toY, pathD] when the hop leaves the centre line (a lane of a parallel block);
  *   skips = { [add]: pathD } for each add in arch.block.skips.
- * @property {Record<"attn" | "ffn" | "norm1", { x: number, y: number, h: number, lead?: number }>} anchors  where a panel's connector leaves
+ *   A layer that begins with a side input adds that part's waypoint (blockAt in looks.js): its box in blocks, and its hop, which carries the
+ *   route from the token-ids stub into the box and from the box into the add on the streams.
+ * @property {Record<"attn" | "ffn" | "norm1" | "ngram", { x: number, y: number, h: number, lead?: number }>} anchors  where a panel's connector leaves
  *   the part's right edge; with `lead`, it leaves the bottom edge at (x, y) and turns right at y = lead
  */
 
@@ -189,7 +191,7 @@ function drawStack(arch, layer, T, { glosses, selected, interactive }, bottom) {
   let y = embTop;
   let cBottom = 0;
   if (container) { cBottom = y - 28; svg.push(bun(y, cBottom)); y = cBottom - 18; } else { svg.push(bun(y, y - 28)); y -= 28; }
-  const c = { looks, streams, lines, norm, words, glosses, part, own, bun, up, mute, h, below: embTop };
+  const c = { looks, streams, lines, norm, words, glosses, part, own, bun, up, mute, h, below: embTop, input: collect(arch, layer.index, "input")[0] ?? null };
   segmentsOf(info.runs, selectedRun).forEach((seg, i) => {
     if (i > 0) { svg.push(bun(y, y - RUN_GAP)); y -= RUN_GAP; }
     if (seg.fold) {
@@ -274,9 +276,52 @@ function partTexts(arch, layer, looks, T) {
   };
 }
 
+// `poke`: how far the box rises above where the block's own layout starts. The first norm is 12 above it, and only the streams run beside it.
+const INPUT = { w: 138, gap: 22, stubW: 92, stubH: 20, rise: 14, poke: 20 };
+
+/**
+ * The side input at the start of a layer: a box on the right of the streams, a "token ids" stub under it, and an add on the streams
+ * that the box's output joins. It sits below the skip's tap, so the skip carries the sum. `room` is how much taller the block gets,
+ * measured up from its bottom `b`; `svg` draws the input, and `geo` is its waypoint, hop and anchor in the column's coordinates.
+ */
+function inputLead(T, input, { part, glosses, streams, b }) {
+  const color = T.op.embed;
+  const inner = INPUT.w - 12;
+  const titles = wrapRich(input.title, 13.5, inner);
+  const subs = wrapJoints(input.sub, FONT.label, inner).flatMap((l) => wrapMono(l, FONT.label, inner));
+  const gloss = glosses ? wrapRich(input.gloss, FONT.sentence, inner) : [];
+  const h = 20 + (titles.length - 1) * 16 + 17 + (subs.length - 1) * 14 + (gloss.length ? 19 + (gloss.length - 1) * 15 : 0) + 10;
+  const x = CX + INPUT.gap;
+  const bx = x + INPUT.w / 2;
+  const stubTop = b - 8 - INPUT.stubH;
+  const bottom = stubTop - INPUT.rise;
+  const top = bottom - h;
+  const ay = top + h / 2;
+  let y = top + 20;
+  const body = [rect(x, top, INPUT.w, h, { fill: wash(T, color, 0.1), stroke: tint(color, 0.85), sw: 1.2, rx: 8 })];
+  titles.forEach((t, i) => body.push(text(T, bx, y + i * 16, t, { size: 13.5, weight: 700, anchor: "middle" })));
+  y += (titles.length - 1) * 16 + 17;
+  subs.forEach((t, i) => body.push(text(T, bx, y + i * 14, t, { size: FONT.label, mono: true, anchor: "middle", fill: T.muted })));
+  y += (subs.length - 1) * 14 + 19;
+  gloss.forEach((t, i) => body.push(text(T, bx, y + i * 15, t, { size: FONT.sentence, anchor: "middle", fill: T.quiet })));
+  const stub = rect(bx - INPUT.stubW / 2, stubTop, INPUT.stubW, INPUT.stubH, { fill: T.paper, stroke: T.hair2, rx: 10 })
+    + text(T, bx, stubTop + 14, "token ids", { size: FONT.label, mono: true, fill: T.quiet, anchor: "middle" });
+  const wires = line(bx, stubTop, bx, bottom + 6, T.muted, 1.1) + arrowUp(bx, bottom, T.muted)
+    + line(x, ay, CX + 8 + 6, ay, T.muted, 1.1) + arrowLeft(CX + 8, ay, T.muted);
+  const route = `M${f1(bx)} ${f1(stubTop)} V${f1(bottom)} M${f1(x)} ${f1(ay)} H${CX + 8}`;
+  const note = streams ? text(T, CX - 14, ay + 4, `adds to ${streams.n ? `all ${streams.n}` : "the"} streams`, { size: FONT.label, mono: true, fill: T.op.resid, anchor: "end" }) : "";
+  return {
+    room: b - top - INPUT.poke,
+    svg: stub + part(input.part, { x, y: top, w: INPUT.w, h }, body.join("")) + wires + add(T, CX, ay) + note,
+    geo: { block: [bx, top + h / 2, INPUT.w, h], hop: [stubTop, bottom, route], anchor: { x: x + INPUT.w, y: top, h } },
+  };
+}
+
 /** The selected layer's block in full: norm, attention, add, norm, feed-forward, add, with the residual lines around them. */
 function fullBlock(arch, layer, T, c) {
-  const { looks, streams, lines, norm, words, glosses, own, bun, up, mute, h, run, b } = c;
+  const { looks, streams, lines, norm, words, glosses, own, bun, up, mute, h, run, b: bottom, input } = c;
+  const lead = input && inputLead(T, input, { part: c.part, glosses, streams, b: bottom });
+  const b = bottom - (lead?.room ?? 0); // where the block's own layout starts
   const { color, names, tags, attnSub, ffnTitle, ffnSub } = partTexts(arch, layer, looks, T);
   const rows = collect(arch, layer.index, "rows");
   const post = (after) => rows.find((r) => r.after === after);
@@ -299,11 +344,12 @@ function fullBlock(arch, layer, T, c) {
   const pf = post("ffn") ? { top: ft.top - 22 - 26, h: 26 } : null;
   const a2 = (pf ?? ft).top - 22;
   const top = a2 - 34;
-  const H = b - top;
+  const H = bottom - top;
 
   out.push(rect(CX - BLOCK_W / 2, top, BLOCK_W, H, { fill: T.panel, stroke: T.hair2, rx: 14 }));
   // the residual path and the main path, bottom to top
-  out.push(bun(b, n1.top + n1.h), up(n1.top, at.top + at.h));
+  out.push(bun(bottom, n1.top + n1.h), up(n1.top, at.top + at.h));
+  if (lead) out.push(lead.svg);
   const afterAttn = pa ? [up(at.top, pa.top + pa.h), mute(pa.top, a1 + 8)] : [mute(at.top, a1 + 8)];
   out.push(...afterAttn);
   const sx0 = lines === 1 ? CX : CX - 4;
@@ -351,7 +397,15 @@ function fullBlock(arch, layer, T, c) {
     ffn: { x: CX + BOX_W / 2, y: ft.top, h: ft.h },
     norm1: { x: CX + NORM_W / 2, y: n1.top, h: n1.h },
   };
+  if (lead) withInput(geo, anchors, input, lead.geo);
   return { svg: out.join(""), top, ...geo, anchors };
+}
+
+/** Add the side input's waypoint and anchor to a block's geometry. */
+function withInput(geo, anchors, input, { block, hop, anchor }) {
+  geo.blocks[input.part] = block;
+  geo.hops[input.part] = hop;
+  anchors[input.part] = anchor;
 }
 
 // ---------- a parallel block ----------
@@ -422,7 +476,9 @@ function laneBox(T, { title, sub, gloss, tags = [], color }) {
  * the norm (one shared, or one per lane), the two boxes level, the add, and the skip around them.
  */
 function parallelBlock(arch, layer, T, c) {
-  const { looks, lines, norm, words, part, own, bun, mute, run, b } = c;
+  const { looks, lines, streams, norm, words, glosses, part, own, bun, mute, run, b: bottom, input } = c;
+  const lead = input && inputLead(T, input, { part, glosses, streams, b: bottom });
+  const b = bottom - (lead?.room ?? 0);
   const two = arch.block.stations.includes("norm2");
   const { color, names, tags, attnSub, ffnTitle, ffnSub } = partTexts(arch, layer, looks, T);
   const boxes = {
@@ -446,9 +502,10 @@ function parallelBlock(arch, layer, T, c) {
   const lane = (x, y1, y2) => line(x, y1, x, y2, T.muted, 1.1) + arrowUp(x, y2, T.muted); // up a lane into a box whose bottom edge is y2
   const across = (y) => line(xa, y, xf, y, T.muted, 1.1);
 
-  const out = [rect(CX - BLOCK_W / 2, top, BLOCK_W, b - top, { fill: T.panel, stroke: T.hair2, rx: 14 })];
-  if (two) out.push(bun(b, split), across(split), lane(xa, split, n.top + n.h), lane(xf, split, n.top + n.h), lane(xa, n.top, boxBottom), lane(xf, n.top, boxBottom));
-  else out.push(bun(b, n.top + n.h), mute(n.top, split), across(split), lane(xa, split, boxBottom), lane(xf, split, boxBottom));
+  const out = [rect(CX - BLOCK_W / 2, top, BLOCK_W, bottom - top, { fill: T.panel, stroke: T.hair2, rx: 14 })];
+  if (two) out.push(bun(bottom, split), across(split), lane(xa, split, n.top + n.h), lane(xf, split, n.top + n.h), lane(xa, n.top, boxBottom), lane(xf, n.top, boxBottom));
+  else out.push(bun(bottom, n.top + n.h), mute(n.top, split), across(split), lane(xa, split, boxBottom), lane(xf, split, boxBottom));
+  if (lead) out.push(lead.svg);
   out.push(line(xa, boxTop, xa, merge, T.muted, 1.1), line(xf, boxTop, xf, merge, T.muted, 1.1), across(merge), mute(merge, a + 8));
   out.push(skip(T, [[lines === 1 ? CX : CX - 4, tap], [skipX, tap], [skipX, a], [CX - 8, a]], lines));
   out.push(bun(a - 8, top));
@@ -488,6 +545,7 @@ function parallelBlock(arch, layer, T, c) {
     ffn: { x: xf + LANE_W / 2, y: boxTop, h: H },
     norm1: { x: normAt[0][1] + normW / 2, y: n.top, h: n.h },
   };
+  if (lead) withInput(geo, anchors, input, lead.geo);
   return { svg: out.join(""), top, ...geo, anchors };
 }
 
