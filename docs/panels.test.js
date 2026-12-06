@@ -83,6 +83,13 @@ describe("the residual panel", () => {
   });
 });
 
+describe("the attention panel's matrices", () => {
+  it("puts the output projection named dense under OUT (Phi-2, Pythia) and the fused query_key_value under IN (Pythia)", () => {
+    assert.match(words(draw(archOf("microsoft__phi-2"), 0, "attn")), /IN \| q_proj .* v_proj \| 2,560 → 2,560 \| 32 heads × 80 \| OUT \| dense \| 2,560 → 2,560 \| back to the stream/);
+    assert.match(words(draw(archOf("EleutherAI__pythia-160m"), 0, "attn")), /IN \| query_key_value \| 768 → 2,304 \| q, k, v for every head \| OUT \| dense \| 768 → 768 \| back to the stream/);
+  });
+});
+
 describe("the feed-forward panel", () => {
   it("names a plain MLP by its activation, with an up and a down matrix and no gate (Phi-2 fc1, fc2)", () => {
     const text = words(draw(archOf("microsoft__phi-2"), 0, "ffn"));
@@ -90,6 +97,12 @@ describe("the feed-forward panel", () => {
     assert.match(text, /gelu_new 2,560 → 10,240 → 2,560/);
     assert.match(text, /UP · DOWN/);
     assert.doesNotMatch(text, /gated|SwiGLU|GATE/);
+  });
+
+  it("puts the matrix that expands first and gives its width, whatever the names (Pythia dense_h_to_4h, dense_4h_to_h)", () => {
+    const text = words(draw(archOf("EleutherAI__pythia-160m"), 0, "ffn"));
+    assert.match(text, /gelu 768 → 3,072 → 768/);
+    assert.match(text, /UP · DOWN \| dense_h_to_4h \| 768 → 3,072 \| dense_4h_to_h \| 3,072 → 768/);
   });
 
   it("keeps SwiGLU for a gated silu block (Qwen3)", () => {

@@ -225,10 +225,10 @@ function frame(T, id, { color, kicker, title, lead, right, sub, rows, note }) {
 
 // ---------- attention ----------
 
-const ATTN_ORDER = ["q_a_proj", "wq_a", "q_b_proj", "wq_b", "wq_b_gate", "kv_a_proj_with_mqa", "wkv_a", "kv_b_proj", "wkv_b", "q_proj", "k_proj", "v_proj", "qkv_proj", "in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "index_qk_proj", "o_proj", "out_proj", "wo"];
+const ATTN_ORDER = ["q_a_proj", "wq_a", "q_b_proj", "wq_b", "wq_b_gate", "kv_a_proj_with_mqa", "wkv_a", "kv_b_proj", "wkv_b", "q_proj", "k_proj", "v_proj", "qkv_proj", "query_key_value", "in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "index_qk_proj", "o_proj", "out_proj", "wo", "dense"];
 const ATTN_GROUP = [
   [/^(q_a_proj|wq_a|q_b_proj|wq_b|wq_b_gate)$/, "query"], [/^(kv_a_proj_with_mqa|wkv_a|kv_b_proj|wkv_b)$/, "kv"],
-  [/^index_/, "indexer"], [/^(o_proj|out_proj|wo)$/, "out"], [/./, "in"],
+  [/^index_/, "indexer"], [/^(o_proj|out_proj|wo|dense)$/, "out"], [/./, "in"], // dense: Phi's and GPT-NeoX's output projection
 ];
 const GROUP_TITLES = { in: "IN", query: "QUERY PATH", kv: "KEY / VALUE PATH", indexer: "INDEXER", out: "OUT" };
 
@@ -288,7 +288,7 @@ function attentionPanel(arch, layer, T) {
   const roles = {
     q_proj: { role: qGate ? `${d.heads} × ${d.headDim} q, then gate` : perHead(d.heads), split: qGate, label: qGate ? "q_proj | gate" : "q_proj" },
     k_proj: { role: perHead(d.kvHeads) }, v_proj: { role: perHead(d.kvHeads) },
-    o_proj: back, out_proj: back, wo: back,
+    o_proj: back, out_proj: back, wo: back, dense: back, query_key_value: { role: "q, k, v for every head" },
     index_qk_proj: { label: "index_qk", role: sparse.indexerHeads ? `${sparse.indexerHeads} q + ${u(sparse.indexerKvHeads)} k × ${u(sparse.indexerHeadDim)}` : null },
     b_proj: { role: "write rate" }, f_a_proj: { role: "decay, down" }, f_b_proj: { role: "decay, up" }, g_a_proj: { role: "output gate, down" }, g_b_proj: { role: "output gate, up" },
     in_proj_qkv: { role: "q, k, v for every head" }, in_proj_z: { role: "output gate" }, in_proj_a: { role: "decay, 1 per v head" }, in_proj_b: { role: "write rate, 1 per v head" },
@@ -319,7 +319,11 @@ function attentionPanel(arch, layer, T) {
 // ---------- feed-forward ----------
 
 const FFN_ORDER = ["gate_up_proj", "gate_proj", "w1", "up_proj", "w3", "down_proj", "w2"];
-const byFfn = (a, b) => FFN_ORDER.indexOf(a.name) - FFN_ORDER.indexOf(b.name);
+/** Known names in FFN_ORDER; any other matrix up before the one that projects back to the hidden size (fc1 before fc2, dense_h_to_4h before dense_4h_to_h). */
+const byFfn = (hidden) => {
+  const rank = (m) => (FFN_ORDER.includes(m.name) ? FFN_ORDER.indexOf(m.name) : m.out === hidden ? FFN_ORDER.length + 1 : FFN_ORDER.length);
+  return (a, b) => rank(a) - rank(b);
+};
 
 /** Deterministic example pick of k experts out of e, spread out. */
 function examplePick(e, k, seed) {
@@ -371,7 +375,7 @@ function ffnPanel(arch, layer, T) {
 
   if (!moe) {
     const dense = mats.filter((m) => /(gate|up|down)_proj$/.test(m.name));
-    const items = (dense.length ? dense : mats).sort(byFfn).map(glyph);
+    const items = (dense.length ? dense : mats).sort(byFfn(d.hidden)).map(glyph);
     const width = items.find((m) => m.name !== "down_proj")?.out ?? d.ffnDim;
     const row = items.length ? glyphRow(T, [{ title: gatedFfn(layer) ? "GATE · UP · DOWN" : "UP · DOWN", items }], { maxPx: 96, color }) : null;
     return frame(T, "ffn", {
@@ -388,8 +392,8 @@ function ffnPanel(arch, layer, T) {
   const routedParams = sum(groups, isRouted);
   const active = params - routedParams + (routedParams / moe.experts) * moe.topK;
   const width = moe.expertDim ?? (routed.find((x) => x.name === "gate_up_proj")?.out ?? 0) / 2;
-  const glyphGroups = routed.length ? [{ title: `ONE ROUTED EXPERT · ×${moe.experts}`, items: routed.sort(byFfn).map(glyph) }] : [];
-  if (shared.length) glyphGroups.push({ title: `SHARED EXPERT · ×${moe.shared}`, items: shared.sort(byFfn).map(glyph) });
+  const glyphGroups = routed.length ? [{ title: `ONE ROUTED EXPERT · ×${moe.experts}`, items: routed.sort(byFfn(d.hidden)).map(glyph) }] : [];
+  if (shared.length) glyphGroups.push({ title: `SHARED EXPERT · ×${moe.shared}`, items: shared.sort(byFfn(d.hidden)).map(glyph) });
   const routerItem = router ? [{ ...router, name: "router" }] : [];
   const scale = scaleOf([...glyphGroups.flatMap((g) => g.items), ...routerItem], 72);
   const row = glyphGroups.length ? glyphRow(T, glyphGroups, { color, scale }) : null;
