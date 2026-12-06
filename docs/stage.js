@@ -483,7 +483,7 @@ function headScene(scene, { arch, steps, idx }) {
 
 /** The fallback for a step this file has no picture for: its operations as a chain, bottom to top. */
 function opsScene(scene) {
-  const ops = scene.active.ops.slice(0, 4);
+  const ops = scene.active.ops.slice(0, 5);
   const pitch = Math.min(110, 400 / Math.max(ops.length, 1));
   return ops.map((op, i) => {
     const cy = 470 - i * pitch;

@@ -264,11 +264,13 @@ describe("n-gram embedding at the start of a layer (Qwen4 layer 1)", () => {
     assert.equal(ngram.part, "ngram");
     for (const layer of [0, 2, 3, 39]) assert.ok(!ids(journey(qwen4, layer)).includes("ngram"), `layer ${layer}`);
   });
-  it("lists the lookup, the two projections, the gate and conv, and the add on every stream, with the config's numbers", () => {
-    assert.deepEqual(ngram.ops.map((o) => o.label), ["hash and look up", "value_proj, key_proj", "gate, then conv", "add to the streams"]);
+  it("lists every operation of Qwen4MoeTextPLELayer.forward in order, with the config's numbers, and the add on every stream", () => {
+    assert.deepEqual(ngram.ops.map((o) => o.label), ["hash and look up", "value_proj, key_proj", "gate: norm, dot, signed √, sigmoid", "norm_conv, conv, add back", "add to the streams"]);
     assert.deepEqual(ngram.ops[0], { label: "hash and look up", from: "token ids t back to t−2", to: "e [2048] = 16 rows × 128" });
     assert.equal(ngram.ops[1].to, "value [2048], keys [4 × 2048]");
-    assert.equal(ngram.ops[3].to, "x [4 × 2048]");
+    assert.deepEqual(ngram.ops[2], { label: "gate: norm, dot, signed √, sigmoid", from: "g [4] = RMSNorm(keys) · RMSNorm(x) / √2048", to: "v [4 × 2048] = sigmoid(sign(g)·√|g|) × value" });
+    assert.deepEqual(ngram.ops[3], { label: "norm_conv, conv, add back", from: "v [4 × 2048]", to: "out [4 × 2048] = v + SiLU(conv(RMSNorm(v)))" });
+    assert.deepEqual(ngram.ops[4], { label: "add to the streams", from: "x [4 × 2048] + out [4 × 2048]", to: "x [4 × 2048]" });
   });
   it("prices the module's own weights at 2 FLOPs each, and the table by the rows it reads, not by its size", () => {
     const own = 8192 * 2048 + 2048 * 2048 + 8192 * 4 + 3 * 8192; // key_proj, value_proj, conv1d, the three norms

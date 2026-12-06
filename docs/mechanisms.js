@@ -424,7 +424,7 @@ const ngramEmbedding = entry("ngram_embedding", [
         tensors: [NGRAM_QWEN4, /(^|\.)ple\.(key_proj|value_proj)\.weight$/],
       };
     },
-    explain: (f) => `Each token is combined with the previous one or two tokens (n-grams of ${f.ngramOrders ?? "?"} tokens), hashed into ${f.hashHeadsPerOrder ?? "?"} independent table lookups per order, and the looked-up vectors are concatenated. In the layer that has this module, the vector is gated against every residual branch and passed through a dilated depthwise convolution before it is added. The config counts layers from 1 (ple_layer_ids), so these tensors sit at zero-based decoder layer index ${f.configLayerIds ? Number(String(f.configLayerIds).split(",")[0]) - 1 : "?"}.`,
+    explain: (f) => `Each token is combined with the previous one or two tokens (n-grams of ${f.ngramOrders ?? "?"} tokens), hashed into ${f.hashHeadsPerOrder ?? "?"} independent table lookups per order, and the looked-up vectors are concatenated. In the layer that has this module, the vector is gated against every residual branch, and the gated value plus a dilated depthwise convolution of its RMS-normalised copy is added to the branches. The config counts layers from 1 (ple_layer_ids), so these tensors sit at zero-based decoder layer index ${f.configLayerIds ? Number(String(f.configLayerIds).split(",")[0]) - 1 : "?"}.`,
   },
 ]);
 

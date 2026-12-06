@@ -151,8 +151,8 @@ describe("the n-gram embedding panel", () => {
   it("says how the gate and the conv work, and where the tables are counted", () => {
     const text = flat(draw(qwen4, 1, "ngram"));
     assert.match(text, /Each of the 4 streams has its own key/);
-    assert.match(text, /a sigmoid of the match scales the one shared value/);
-    assert.match(text, /causal depthwise conv, kernel 4 with dilation 3 and SiLU/);
+    assert.match(text, /GATE Each of the 4 streams has its own key, made from the looked-up vector\. The key and the stream are RMS-normed, and their dot product over √2,048, g, becomes sign\(g\)·√\|g\| and then a sigmoid, which scales the one shared value\. The module reads the stream only here\./);
+    assert.match(text, /CONV The gated value is RMS-normed \(norm_conv\) and goes through a causal depthwise conv, kernel 4 with dilation 3, and SiLU; the result is added to the gated value as it was before the norm, so neighbouring tokens/);
     assert.match(text, /20\.48B values in 128 shards, 36% of the model\. They count under the token embedding/);
   });
   it("draws one lane per n-gram order, the current token in each, and the joined vector", () => {

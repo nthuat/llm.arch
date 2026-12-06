@@ -341,7 +341,10 @@ function expertsStep(ctx) {
 
 // ---------- the n-gram input ----------
 
-/** The n-gram embedding module at the start of a layer: hashed table lookups gated per stream by the module's projections, smoothed by a conv, and added to every stream. */
+/**
+ * The n-gram embedding module at the start of a layer, in the order Qwen4MoeTextPLELayer.forward runs it: hashed table lookups, the
+ * projections, the per-stream gate, the conv of the normed gated value added back to it, and the add to every stream.
+ */
 function ngramStep(ctx) {
   const { arch, hidden: h, tl } = ctx;
   const f = mechanismAt(arch, ctx.layer.index, "ngram_embedding")?.facts ?? {};
@@ -358,7 +361,8 @@ function ngramStep(ctx) {
     ops: [
       { label: "hash and look up", from: `token ids t${f.ngramSize ? ` back to t−${f.ngramSize - 1}` : " and the ones before"}`, to: `${e}${lookups ? ` = ${lookups} rows × ${width / lookups}` : ""}` },
       { label: "value_proj, key_proj", from: e, to: `value [${h}], keys [${all}]` },
-      { label: "gate, then conv", from: `keys against the streams, value`, to: `out [${all}]` },
+      { label: "gate: norm, dot, signed √, sigmoid", from: `g [${streams ?? "streams"}] = RMSNorm(keys) · RMSNorm(x) / √${h}`, to: `v [${all}] = sigmoid(sign(g)·√|g|) × value` },
+      { label: "norm_conv, conv, add back", from: `v [${all}]`, to: `out [${all}] = v + SiLU(conv(RMSNorm(v)))` },
       { label: "add to the streams", from: `x [${all}] + out [${all}]`, to: `x [${all}]` },
     ],
     note: `Reads ${lookups ? `${lookups} table rows` : "its table rows"}${row ? ` (${fmtBytes(row)})` : ""} at the hashed positions, so the ${f.tableParams ? `${fmtParams(f.tableParams)} values of the ` : ""}table cost nothing beyond those rows. Then it reads ${fmtInt(w.params)} weights (${fmtBytes(w.bytes)}) of projections, norms and the conv, gates the value per stream against that stream, and adds the result to ${streams ? `all ${streams}` : "every"} streams before the layer's first norm.`,

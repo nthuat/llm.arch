@@ -440,8 +440,10 @@ function ngramPanel(arch, layer, T, hit) {
   const picture = INSETS.ngram(hit.m, arch, T);
   const share = total && f.tableParams ? Math.round((100 * f.tableParams) / total) : null;
   const facts = [
-    { key: "GATE", text: `Each of the [${u(streams)}] streams has its own key, made from the looked-up vector. It is compared with that stream, which the module reads only here, and a sigmoid of the match scales the one shared value.` },
-    { key: "CONV", text: `The gated value goes through a causal depthwise conv${kernel ? `, kernel [${kernel}]` : ""}${Number.isInteger(f.ngramSize) ? ` with dilation [${f.ngramSize}]` : ""} and SiLU, and the result is added back to it, so neighbouring tokens' lookups bleed in.` },
+    // Qwen4MoeTextPLELayer.forward: g = <norm_key(k)_s, norm_query(x)_s> / √hidden, then sign(g)·√|g|, then sigmoid(·) × value;
+    // out = gated + SiLU(conv(norm_conv(gated))).
+    { key: "GATE", text: `Each of the [${u(streams)}] streams has its own key, made from the looked-up vector. The key and the stream are RMS-normed, and their dot product over √[${n(d.hidden)}], g, becomes sign(g)·√|g| and then a sigmoid, which scales the one shared value. The module reads the stream only here.` },
+    { key: "CONV", text: `The gated value is RMS-normed (norm_conv) and goes through a causal depthwise conv${kernel ? `, kernel [${kernel}]` : ""}${Number.isInteger(f.ngramSize) ? ` with dilation [${f.ngramSize}]` : ""}, and SiLU; the result is added to the gated value as it was before the norm, so neighbouring tokens' lookups bleed in.` },
     ...(f.tableParams ? [{ key: "TABLES", text: `[${fmtParams(f.tableParams)}] values${f.tableShards ? ` in [${n(f.tableShards)}] shards` : ""}${share ? `, [${share}%] of the model` : ""}. They count under the token embedding, not under this layer.` }] : []),
   ].map((x) => fact(T, x, color, INNER));
   const rows = [...(picture ? [picture, gap(10)] : []), ...(glyphs ? [{ h: glyphs.h, w: glyphs.w, draw: (x, y) => glyphs.draw(x, y) }, gap(14)] : [mono(T, NO_SHAPES), gap(6)]), column(facts)];

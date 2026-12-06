@@ -233,6 +233,10 @@ describe("ngram_embedding", () => {
     assert.equal(m.facts.convKernel, 4);
     assert.match(m.explain, /zero-based decoder layer index 1/);
   });
+  it("explains that the gated value is added with a conv of its normed copy, as Qwen4MoeTextPLELayer.forward does", () => {
+    const { explain } = only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "ngram_embedding");
+    assert.match(explain, /In the layer that has this module, the vector is gated against every residual branch, and the gated value plus a dilated depthwise convolution of its RMS-normalised copy is added to the branches\./);
+  });
   it("is absent without n-gram tables", () => assert.equal(only(detect({ ngram_size: 3 }, layers(4)), "ngram_embedding"), undefined));
   it("leaves tables with no module to a mechanism of their own, so the two never both show", () => {
     const all = detect({ ngram_size: 3 }, { ...layers(4), ...shards });

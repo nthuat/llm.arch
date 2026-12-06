@@ -84,7 +84,7 @@ describe("step-through picture of a layer with the n-gram input (Qwen4 layer 1)"
     assert.ok(draw("norm1").includes('data-part="ngram"'));
     const step = journey.find((s) => s.id === "ngram");
     for (const op of step.ops) assert.ok(draw("ngram").includes(op.label), op.label);
-    assert.ok(draw("ngram").includes(step.ops[3].to));
+    assert.ok(draw("ngram").includes(step.ops.at(-1).to));
   });
   it("lights the route from the token-ids stub into the box and from the box into the add on the streams", () => {
     const route = columnGeometry(qwen4, 1).hops.ngram[2];
