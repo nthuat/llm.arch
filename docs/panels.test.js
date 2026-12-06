@@ -84,10 +84,30 @@ describe("the residual panel", () => {
 });
 
 describe("the feed-forward panel", () => {
+  it("names a plain MLP by its activation, with an up and a down matrix and no gate (Phi-2 fc1, fc2)", () => {
+    const text = words(draw(archOf("microsoft__phi-2"), 0, "ffn"));
+    assert.match(text, /Feed-forward · gelu_new/);
+    assert.match(text, /gelu_new 2,560 → 10,240 → 2,560/);
+    assert.match(text, /UP · DOWN/);
+    assert.doesNotMatch(text, /gated|SwiGLU|GATE/);
+  });
+
+  it("keeps SwiGLU for a gated silu block (Qwen3)", () => {
+    const text = words(draw(archOf("Qwen__Qwen3-0.6B"), 0, "ffn"));
+    assert.match(text, /Feed-forward · SwiGLU/);
+    assert.match(text, /GATE · UP · DOWN/);
+  });
+
   it("draws Granite's stacked experts as one routed expert, and a quarter of them per token", () => {
     const text = flat(draw(archOf("ibm-granite__granite-3.1-1b-a400m-instruct"), 0, "ffn"));
     assert.match(text, /ONE ROUTED EXPERT · ×32/);
     assert.match(text, /12\.6M of the 50\.4M weights in this block run for one token/);
+  });
+
+  it("names the experts by the model's own gated activation (Motif-3 experts use PolyNorm)", () => {
+    const text = words(draw(archOf("Motif-Technologies__Motif-3"), 2, "ffn"));
+    assert.match(text, /each gated poly_norm 4,096 → 1,280 → 4,096/);
+    assert.doesNotMatch(text, /SwiGLU/);
   });
 });
 

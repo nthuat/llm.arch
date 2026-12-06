@@ -1,7 +1,7 @@
 // Pure: the model column, bottom to top. Token ids, the embedding, the decoder blocks, the final norm and the LM head.
 // The selected layer's run of blocks is drawn in full, every other run as one short block that a click draws in full.
 // Measured first, then drawn: stackOf lays the column out in its own coordinates, with the top-left corner at (0, 0).
-import { fmtInt, normKind } from "./arch.js";
+import { ffnAct, fmtInt, normKind } from "./arch.js";
 import { collect, looksAt } from "./looks.js";
 import { attnNames, glossOf } from "./names.js";
 import { FONT, THEMES, arrowUp, clickable, esc, f1, kindColor, line, monoW, pill, rect, text, tint, wash } from "./svg.js";
@@ -268,7 +268,7 @@ function fullBlock(arch, layer, T, c) {
   const post = (after) => rows.find((r) => r.after === after);
   const moe = layer.mlpType === "moe" && arch.moe;
   const attnSub = attnSubOf(arch, layer, looks);
-  const ffnTitle = moe ? "Mixture of experts" : `Feed-forward · ${d.act === "silu" ? "SwiGLU" : d.act}`;
+  const ffnTitle = moe ? "Mixture of experts" : `Feed-forward · ${ffnAct(arch, layer)}`;
   const ffnSub = moe ? `${arch.moe.experts} experts · top ${arch.moe.topK}${arch.moe.shared ? ` + ${arch.moe.shared} shared` : ""}` : `${fmtInt(d.hidden)} → ${fmtInt(d.ffnDim ?? 0)} → ${fmtInt(d.hidden)}`;
   const readLabel = streams ? `${streams.short} ${streams.read} · ${norm}` : norm;
   const out = [];

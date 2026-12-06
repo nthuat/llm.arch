@@ -191,6 +191,11 @@ describe("explanations", () => {
   it("GQA states the group size and KV cache saving", () => {
     assert.match(text(buildArch(source(BASE)), "attn"), /^48 query heads share 8 KV heads \(groups of 6\), so the KV cache is 6x smaller than full multi-head attention\./);
   });
+  it("describes a plain MLP as one projection up and one down, with no gate (Phi-2)", () => {
+    const phi = archOf("microsoft__phi-2");
+    assert.match(text(phi, "ffn"), /^A gelu_new feed-forward block: one projection expands each token from 2,560 to 10,240, gelu_new is applied to every value, and a second projects it back to 2,560\.$/);
+    assert.match(text(archOf("Qwen__Qwen3-0.6B"), "ffn"), /^A SwiGLU feed-forward block: two parallel projections/);
+  });
   it("sliding window, linear and MLA layers describe their own mechanism", () => {
     const arch = buildArch(source({ ...BASE, sliding_window: 512, layer_types: ["full_attention", "sliding_attention", "linear_attention", "full_attention"] }));
     assert.match(text(arch, "attn", 1), /only to the previous 512 tokens, so this layer's KV cache stays bounded/);

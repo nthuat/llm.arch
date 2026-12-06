@@ -1,7 +1,7 @@
 // Pure: the zoom panels to the right of the stack: attention, feed-forward and residual.
 // A panel is a title, one plain sentence on what the part does and why, and a stack of rows: weight glyphs drawn to their real
 // shapes, facts, and the illustration of a mechanism. Rows are measured first and drawn into the panel's width.
-import { fmtInt, fmtParams, isRouted } from "./arch.js";
+import { ffnAct, fmtInt, fmtParams, gatedFfn, isRouted } from "./arch.js";
 import { INSETS } from "./insets.js";
 import { looksAt } from "./looks.js";
 import { attnNames } from "./names.js";
@@ -364,7 +364,7 @@ function ffnPanel(arch, layer, T) {
   const groups = layer.tensors.ffn.filter((g) => !HYPER.test(g.pattern));
   const mats = matricesOf(groups, arch.quant, { hidden: d.hidden });
   const params = sum(groups);
-  const act = d.act === "silu" ? "SwiGLU" : `gated ${d.act}`;
+  const act = ffnAct(arch, layer);
   const right = params ? `[${fmtParams(params)}] params` : null;
   const moe = layer.mlpType === "moe" ? arch.moe : null;
   const glyph = (m) => ({ ...m, split: m.name === "gate_up_proj", role: m.packed ? "MXFP4 · logical shape" : null });
@@ -373,7 +373,7 @@ function ffnPanel(arch, layer, T) {
     const dense = mats.filter((m) => /(gate|up|down)_proj$/.test(m.name));
     const items = (dense.length ? dense : mats).sort(byFfn).map(glyph);
     const width = items.find((m) => m.name !== "down_proj")?.out ?? d.ffnDim;
-    const row = items.length ? glyphRow(T, [{ title: "GATE · UP · DOWN", items }], { maxPx: 96, color }) : null;
+    const row = items.length ? glyphRow(T, [{ title: gatedFfn(layer) ? "GATE · UP · DOWN" : "UP · DOWN", items }], { maxPx: 96, color }) : null;
     return frame(T, "ffn", {
       color, kicker: "FEED-FORWARD", title: `Feed-forward · ${act}`, right, note: row?.note,
       lead: params ? "Every token passes through the whole block, so all of its weights work on every token." : "Every token passes through the whole block.",
@@ -413,7 +413,7 @@ function ffnPanel(arch, layer, T) {
     color, kicker: "FEED-FORWARD", title: "Mixture of experts", note: row?.note,
     lead: `Only [${moe.topK}] of [${n(moe.experts)}] experts ${moe.topK === 1 ? "runs" : "run"} for a token, so most weights sit idle for any one token.`,
     right: params ? `[${fmtParams(params)}] params · {${fmtParams(active)}} per token` : null,
-    sub: `${n(moe.experts)} experts · top ${moe.topK}${moe.shared ? ` + ${moe.shared} shared` : ""}${width ? ` · each SwiGLU ${n(d.hidden)} → ${n(width)} → ${n(d.hidden)}` : ""}${packed}`,
+    sub: `${n(moe.experts)} experts · top ${moe.topK}${moe.shared ? ` + ${moe.shared} shared` : ""}${width ? ` · each ${act} ${n(d.hidden)} → ${n(width)} → ${n(d.hidden)}` : ""}${packed}`,
     rows,
   });
 }

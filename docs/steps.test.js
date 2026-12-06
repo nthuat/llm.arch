@@ -67,6 +67,15 @@ describe("dense GQA layer", () => {
   });
 });
 
+describe("plain MLP layer", () => {
+  const phi = { arch: archOf("microsoft__phi-2"), config: sourceOf("microsoft__phi-2").config };
+  const ffn = byId(journey(phi, 0), "ffn");
+  it("reads two matrices and applies the activation to the up projection, with no gate (Phi-2 fc1, fc2)", () => {
+    assert.match(ffn.note, /^Two 2,560 × 10,240 matrices/);
+    assert.deepEqual(ffn.ops.map((o) => o.label), ["up projection", "gelu_new(up)", "down projection"]);
+  });
+});
+
 describe("experts stored as one stack per layer (Granite MoE)", () => {
   const granite = { arch: archOf("ibm-granite__granite-3.1-1b-a400m-instruct"), config: sourceOf("ibm-granite__granite-3.1-1b-a400m-instruct").config };
   it("reads 8 of the 32 stacked experts at their real width", () => {

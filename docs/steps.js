@@ -1,6 +1,6 @@
 // Pure domain: (Arch, config, layer, position) -> the journey of one token through the model. No DOM.
 // Flow registries pick the step builders per layer, so the UI never branches on attention or MLP kind.
-import { DEFAULT_BYTES, fmtBytes, fmtInt, isRouted, normKind, trim } from "./arch.js";
+import { DEFAULT_BYTES, fmtBytes, fmtInt, gatedFfn, isRouted, normKind, trim } from "./arch.js";
 
 export const DEFAULT_POSITION = 4096;
 const KV_BYTES = 2; // KV cache and recurrent state, assumed bf16 at runtime
@@ -267,14 +267,21 @@ function denseStep(ctx) {
   const f = denseDim(ctx);
   const w = weights(ctx.ffn.dense, f ? 3 * ctx.hidden * f : 0);
   const h = ctx.hidden;
+  const act = actName(ctx.arch.dims.act);
+  const gated = gatedFfn(ctx.layer);
+  const ops = gated
+    ? [
+      { label: "gate_proj, up_proj", from: vec("x", h), to: `gate, up [${f}] each` },
+      { label: `${act}(gate) × up`, from: `gate [${f}], up [${f}]`, to: vec("a", f) },
+    ]
+    : [
+      { label: "up projection", from: vec("x", h), to: vec("up", f) },
+      { label: `${act}(up)`, from: vec("up", f), to: vec("a", f) },
+    ];
   return step({
     id: "ffn", part: "ffn", title: "Feed-forward block", ...matmul(w),
-    ops: [
-      { label: "gate_proj, up_proj", from: vec("x", h), to: `gate, up [${f}] each` },
-      { label: `${actName(ctx.arch.dims.act)}(gate) × up`, from: `gate [${f}], up [${f}]`, to: vec("a", f) },
-      { label: "down_proj", from: vec("a", f), to: vec("x", h) },
-    ],
-    note: `Three ${fmtInt(h)} × ${fmtInt(f)} matrices, ${fmtBytes(w.bytes)} read for one token. Every token uses all of it.`,
+    ops: [...ops, { label: gated ? "down_proj" : "down projection", from: vec("a", f), to: vec("x", h) }],
+    note: `${gated ? "Three" : "Two"} ${fmtInt(h)} × ${fmtInt(f)} matrices, ${fmtBytes(w.bytes)} read for one token. Every token uses all of it.`,
   });
 }
 

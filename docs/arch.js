@@ -94,9 +94,10 @@ function ffnExplain(arch, layer) {
     const size = m.expertDim ? ` with hidden size ${fmtInt(m.expertDim)}` : "";
     return `A router sends each token to ${m.topK} of ${m.experts} experts${shared}; only those run. Each expert is a small feed-forward block${size}.`;
   }
-  const gate = act === "silu" ? "SwiGLU" : `gated ${act}`;
   const width = ffnDim ? ` to ${fmtInt(ffnDim)}` : "";
-  const base = `A ${gate} feed-forward block: two parallel projections expand each token from ${fmtInt(hidden)}${width}, one is activated and multiplied into the other, and a third projects back to ${fmtInt(hidden)}.`;
+  const base = gatedFfn(layer)
+    ? `A ${ffnAct(arch, layer)} feed-forward block: two parallel projections expand each token from ${fmtInt(hidden)}${width}, one is activated and multiplied into the other, and a third projects back to ${fmtInt(hidden)}.`
+    : `A ${act} feed-forward block: one projection expands each token from ${fmtInt(hidden)}${width}, ${act} is applied to every value, and a second projects it back to ${fmtInt(hidden)}.`;
   return m ? `This layer is dense: every token uses the whole block instead of being routed to experts. ${base}` : base;
 }
 
@@ -385,6 +386,26 @@ function patternOf(types) {
   const g = counts.reduce(gcd);
   const p = period(types);
   return { cycle: types.slice(0, p), repeat: types.length / p, ratio: counts.map((c) => c / g).sort((a, b) => b - a).join(":") };
+}
+
+const HYPER_RE = /hyper_connection|(^|\.)hc_|mhc/;
+
+/**
+ * Whether a layer's feed-forward block multiplies a gate in (SwiGLU, GeGLU), from its weight matrices: the routed experts in an
+ * MoE layer, the dense block otherwise. A plain MLP has two matrices of one size (fc1 and fc2, c_fc and c_proj); a gated block has
+ * a third, or a fused gate-and-up matrix twice the size of the down matrix. With no weight tensors the block is assumed gated.
+ */
+export function gatedFfn(layer) {
+  const block = (g) => (layer.mlpType === "moe" ? isRouted(g.pattern) : !HYPER_RE.test(g.pattern));
+  const mats = layer.tensors.ffn.filter((g) => block(g) && g.params > 0 && g.shapes[0].shape.length >= 2 && !/bias$/.test(g.pattern));
+  return !(mats.length === 2 && mats[0].params === mats[1].params);
+}
+
+/** What the figure calls a layer's feed-forward activation: SwiGLU, gated <act>, or the plain activation of an ungated MLP. */
+export function ffnAct(arch, layer) {
+  const { act } = arch.dims;
+  if (!gatedFfn(layer)) return act;
+  return act === "silu" ? "SwiGLU" : `gated ${act}`;
 }
 
 /** norm kind from tensor evidence: a norm bias means LayerNorm. */
