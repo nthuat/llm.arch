@@ -290,7 +290,8 @@ function inputLead(T, input, { part, glosses, streams, b }) {
   const titles = wrapRich(input.title, 13.5, inner);
   const subs = wrapJoints(input.sub, FONT.label, inner).flatMap((l) => wrapMono(l, FONT.label, inner));
   const gloss = glosses ? wrapRich(input.gloss, FONT.sentence, inner) : [];
-  const h = 20 + (titles.length - 1) * 16 + 17 + (subs.length - 1) * 14 + (gloss.length ? 19 + (gloss.length - 1) * 15 : 0) + 10;
+  const only = input.only ? 14 : 0;
+  const h = 20 + (titles.length - 1) * 16 + 17 + only + (subs.length - 1) * 14 + (gloss.length ? 19 + (gloss.length - 1) * 15 : 0) + 10;
   const x = CX + INPUT.gap;
   const bx = x + INPUT.w / 2;
   const stubTop = b - 8 - INPUT.stubH;
@@ -301,6 +302,9 @@ function inputLead(T, input, { part, glosses, streams, b }) {
   const body = [rect(x, top, INPUT.w, h, { fill: wash(T, color, 0.1), stroke: tint(color, 0.85), sw: 1.2, rx: 8 })];
   titles.forEach((t, i) => body.push(text(T, bx, y + i * 16, t, { size: 13.5, weight: 700, anchor: "middle" })));
   y += (titles.length - 1) * 16 + 17;
+  // The stack draws one layer for a run of them, so a box that only some layers of the run have says which.
+  if (only) body.push(`<text x="${f1(bx)}" y="${f1(y)}" text-anchor="middle" font-family="${T.mono}" font-size="${FONT.label}"><tspan fill="${T.quiet}">only </tspan><tspan fill="${T.mark}" font-weight="700">${esc(input.only)}</tspan></text>`);
+  y += only;
   subs.forEach((t, i) => body.push(text(T, bx, y + i * 14, t, { size: FONT.label, mono: true, anchor: "middle", fill: T.muted })));
   y += (subs.length - 1) * 14 + 19;
   gloss.forEach((t, i) => body.push(text(T, bx, y + i * 15, t, { size: FONT.sentence, anchor: "middle", fill: T.quiet })));

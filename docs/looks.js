@@ -1,5 +1,6 @@
 // Pure: how each detected mechanism shows in the figure. One registry, so a new mechanism is one entry and no branch anywhere else.
 import { fmtInt, fmtParams, normKind } from "./arch.js";
+import { formatLayers } from "./mechanisms.js";
 
 const n = fmtInt;
 /** A count with its thousands separators; a width the checkpoint gives as text, such as "48 or 72", is left as it is. */
@@ -18,7 +19,8 @@ const num = (v) => (typeof v === "number" ? n(v) : v);
  * - streams: the residual path is drawn as this many parallel lines: { n, short, title, read, write }; n is null when the checkpoint does not say.
  * - embed:   text added to the embedding box's sub-label.
  * - input:   a box beside the block that reads the token ids and adds its output to the residual streams where the layer starts:
- *            { part, title, sub, gloss }. `part` is the PARTS id the box opens and the station the step view crosses.
+ *            { part, title, only, sub, gloss }. `part` is the PARTS id the box opens and the station the step view crosses. `only` names
+ *            the layers that have it when some do not, since the stack draws one layer for a run of them (null when all do).
  * - global:  the mechanism draws on every layer, whichever layer is selected.
  * @typedef {{ tag?: Function, fact?: Function, rows?: Function, inset?: "mask" | "state" | "streams" | "ngram", streams?: Function, embed?: Function, input?: Function, global?: boolean }} Look
  */
@@ -103,11 +105,12 @@ export const LOOKS = {
   },
   ngram_embedding: {
     inset: "ngram",
-    input: (m) => {
+    input: (m, { arch }) => {
       const f = m.facts;
       const grams = have(f, "ngramSize") ? `2–${f.ngramSize}-grams` : "n-grams";
       return {
         part: "ngram", title: "N-gram embedding",
+        only: m.layers && m.layers.length < arch.layers.length ? formatLayers(m.layers, arch.layers.length) : null,
         sub: `${have(f, "tableParams") ? fmtParams(f.tableParams) : "?"} table · ${grams} × ${f.hashHeadsPerOrder ?? "?"} heads`,
         gloss: have(f, "ngramSize") ? `hashes each token with the 1–${f.ngramSize - 1} before it` : "hashes each token with those before it",
       };

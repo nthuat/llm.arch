@@ -120,6 +120,7 @@ describe("the n-gram input at the start of a layer (Qwen4 layer 1)", () => {
     for (const layer of [0, 1, 3]) assert.doesNotMatch(stackOf(qwen4, layer, T).svg, /n-gram 20/);
     const group = holder.svg.match(/<g data-part="ngram".*?<\/g>/s)[0];
     assert.match(group, />N-gram embedding</);
+    assert.match(group, />only <\/tspan><tspan [^>]*>layer 1</, "the run of layers it is drawn in does not all have it");
     assert.match(group, /20\.48B table/);
     assert.match(group, /2–3-grams × 8 heads/);
     assert.match(group, /hashes each token/);
