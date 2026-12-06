@@ -172,14 +172,15 @@ async function shardFilesOf(repo, files, gated) {
   return files.has("model.safetensors") ? ["model.safetensors"] : [];
 }
 
-async function readTensors(repo, files, gated, onProgress) {
+async function readTensors(repo, files, gated, adapter, onProgress) {
   const shards = await shardFilesOf(repo, files, gated);
   let done = 0;
-  const label = shards.length === 1 ? "Reading safetensors header..." : `Reading ${shards.length} shard headers...`;
-  onProgress(label);
+  const report = () => onProgress({ phase: "headers", repo, adapter, done, total: shards.length });
+  report();
   const tables = await mapLimit(shards, SHARD_CONCURRENCY, async (file) => {
     const table = await readHeader(repo, file, gated);
-    onProgress(shards.length === 1 ? label : `${label} ${++done}/${shards.length}`);
+    done++;
+    report();
     return table;
   });
   return new Map(tables.flat());
@@ -188,15 +189,16 @@ async function readTensors(repo, files, gated, onProgress) {
 // ---------- entry ----------
 
 async function loadModel(repo, baseOf, onProgress, hops) {
-  onProgress(`Looking up ${repo}...`);
+  const adapter = baseOf?.adapterRepo ?? null;
+  onProgress({ phase: "lookup", repo, adapter });
   const { files, gated } = await getInfo(repo);
   if (!files.has("config.json")) {
     if (!files.has("adapter_config.json")) throw new HfError("no_config", `${repo} has no config.json, so there is no architecture to draw.`);
     return followAdapter(repo, baseOf, onProgress, hops);
   }
-  onProgress("Reading config.json...");
+  onProgress({ phase: "config", repo, adapter });
   const { rawConfig, config } = await readConfig(repo, gated);
-  const tensors = await readTensors(repo, files, gated, onProgress);
+  const tensors = await readTensors(repo, files, gated, adapter, onProgress);
   return { repo, baseOf, config, rawConfig, tensors };
 }
 
@@ -210,6 +212,7 @@ async function followAdapter(repo, baseOf, onProgress, hops) {
   return loadModel(base, { adapterRepo: repo, rank }, onProgress, hops + 1);
 }
 
+/** `onProgress` gets a structured event per step and per shard header read; see Progress in loading.js. */
 export function fetchModel(repo, onProgress = () => {}) {
   return loadModel(repo, null, onProgress, 0);
 }

@@ -288,6 +288,29 @@ describe("fetchModel against a fake Hugging Face", () => {
     assert.equal(buildArch(model).title, "lora");
   });
 
+  it("reports each step as numbers, and names the adapter while it reads the base", async () => {
+    fakeHf({
+      "api/models/org/lora": json({ siblings: [{ rfilename: "adapter_config.json" }] }),
+      "org/lora/resolve/main/adapter_config.json": json({ base_model_name_or_path: "org/base", r: 16 }),
+      "api/models/org/base": json({ siblings: [{ rfilename: "config.json" }, { rfilename: "model.safetensors.index.json" }] }),
+      "org/base/resolve/main/config.json": json(text),
+      "org/base/resolve/main/model.safetensors.index.json": json({ weight_map: { a: "s1.safetensors", b: "s2.safetensors" } }),
+      "org/base/resolve/main/s1.safetensors": () => part(safetensors({ a: { dtype: "F32", shape: [2], data_offsets: [0, 8] } })),
+      "org/base/resolve/main/s2.safetensors": () => part(safetensors({ b: { dtype: "F32", shape: [3], data_offsets: [0, 12] } })),
+    });
+    const events = [];
+    await fetchModel("org/lora", (e) => events.push(e));
+    const seen = events.map((e) => [e.phase, e.repo, e.adapter, e.done, e.total]);
+    assert.deepEqual(seen, [
+      ["lookup", "org/lora", null, undefined, undefined],
+      ["lookup", "org/base", "org/lora", undefined, undefined],
+      ["config", "org/base", "org/lora", undefined, undefined],
+      ["headers", "org/base", "org/lora", 0, 2],
+      ["headers", "org/base", "org/lora", 1, 2],
+      ["headers", "org/base", "org/lora", 2, 2],
+    ]);
+  });
+
   it("returns an empty tensor map when there are no safetensors", async () => {
     fakeHf({
       "api/models/org/bin": json({ siblings: [{ rfilename: "config.json" }, { rfilename: "pytorch_model.bin" }] }),

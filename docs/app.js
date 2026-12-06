@@ -1,4 +1,5 @@
 // UI shell. State {model, layer, part, title, mode, step, pos} is mirrored to the query string so every view is a link.
+import { announcement } from "./loading.js";
 import { HfError, fetchConfigOnly, fetchModel, fetchTrending, parseRepoInput } from "./hf.js";
 import { PARTS, buildArch } from "./arch.js";
 import { renderSvg, thumbnailSvg } from "./diagram.js";
@@ -399,9 +400,16 @@ async function load(input, view) {
   el.input.value = input;
   try {
     const repo = parseRepoInput(input);
-    showMessage(el.progress, `Looking up ${repo}...`);
-    const source = await fetchModel(repo, (text) => id === loadId && showMessage(el.progress, text));
+    let last = null;
+    const report = (progress) => {
+      if (id !== loadId) return;
+      const said = announcement(last, progress);
+      last = progress;
+      if (said) showMessage(el.progress, said);
+    };
+    const source = await fetchModel(repo, report);
     if (id !== loadId) return;
+    report({ phase: "draw" });
     const arch = buildArch(source);
     session = { source, arch };
     el.input.value = repo;
