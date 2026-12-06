@@ -282,7 +282,21 @@ const sparseAttention = entry("sparse_attention", [
         tensors: [INDEXER],
       };
     },
-    explain: (f) => `A small indexer in each full-attention layer decides which tokens a query may attend to. It averages every ${f.blockSize ?? "?"} consecutive keys into one block key, scores the blocks for each query (ReLU of dot products summed over ${f.indexerHeads ?? "?"} indexer heads), and keeps the best blocks up to a budget of ${f.tokenBudget ?? "?"} tokens. The attention mask is then built from the selected blocks, so everything else is skipped.`,
+    /**
+     * Qwen4MoeTextQSAIndexer.forward: q is RMS-normed and rotated at its token's position; keys are mean-pooled per group of
+     * indexer_compress_ratio, then RMS-normed and rotated at the group's first position; scores are ReLU(q·k) summed over heads / √d.
+     * select_compression_indices: only complete groups compete for indexer_budget // group_size picks, and with include_tail the
+     * unfinished group's tokens (at most group_size − 1) are added outside the budget.
+     */
+    explain: (f) => {
+      const u = (x) => x ?? "?";
+      return `A small indexer in each full-attention layer picks the keys each query may attend to. index_qk_proj gives each token ${u(f.indexerHeads)} query heads and ${u(f.indexerKvHeads)} key of ${u(f.indexerHeadDim)} dims. `
+        + "The query heads are RMS-normalised and rotated (RoPE) at the token's position. "
+        + `Keys are taken in groups of ${u(f.blockSize)} tokens: each group's keys are averaged, then RMS-normalised and rotated at the group's first position. `
+        + `A group's score is ReLU(q·k) summed over the ${u(f.indexerHeads)} query heads, divided by √${u(f.indexerHeadDim)}. `
+        + `Only complete groups compete: the top ${u(f.budgetBlocks)} (${u(f.tokenBudget)} tokens) are kept. `
+        + `The tokens of the unfinished group, at most ${f.blockSize ? f.blockSize - 1 : "?"}, are added outside the budget. Attention then reads the selected tokens only.`;
+    },
   },
   {
     name: "DeepSeek Sparse Attention (DSA)", short: "DSA",

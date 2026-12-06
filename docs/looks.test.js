@@ -36,7 +36,7 @@ describe("looksAt", () => {
 
   it("turns each fact into one plain sentence with the real numbers", () => {
     const facts = collect(qwen4, 3, "fact");
-    assert.match(text(facts), /2,048 tokens: its top 512 blocks of 4/);
+    assert.match(text(facts), /Each query reads its top 512 complete blocks of 4 \(2,048 tokens\), plus up to 3 tokens of its unfinished block\./);
     assert.match(text(facts), /turn only 64 of each head's 256 dims/);
     assert.match(text(collect(qwen4, 0, "fact").filter((f) => !f.panel)), /fixed state of 32 heads × 128 × 128 = 524,288 values/);
     assert.match(text(collect(gptOss, 0, "fact")), /last 128 tokens/);

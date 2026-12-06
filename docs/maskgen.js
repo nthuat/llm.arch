@@ -12,7 +12,9 @@ const hash = (a, b) => {
 
 /**
  * The drawn block size and mask for a model whose real block size is `blockSize` (1 or absent: token-level top-k).
- * Query q sees the visible part of its own block, plus `keep` whole earlier blocks chosen by a fixed hash.
+ * Query q reads `keep` of its complete blocks, chosen by a fixed hash, plus the keys it can see past them. With blocks, that is
+ * QSA's select_compression_indices: a block competes once complete, the query's own included, and the tokens of the unfinished
+ * block are read outside the budget. With single tokens, the query's own token is read and the earlier ones compete.
  * @returns {{ block: number, blocks: number, keep: number, rows: boolean[][] }}
  */
 export function blockMask(blockSize, n = MASK_TOKENS) {
@@ -20,13 +22,9 @@ export function blockMask(blockSize, n = MASK_TOKENS) {
   const blocks = Math.ceil(n / block);
   const keep = Math.max(1, Math.floor(blocks / 3));
   const rows = Array.from({ length: n }, (_, q) => {
-    const own = Math.floor(q / block);
-    const earlier = Array.from({ length: own }, (_, b) => b).sort((a, b) => hash(q, a) - hash(q, b));
-    const chosen = new Set(earlier.slice(0, keep));
-    return Array.from({ length: n }, (_, k) => {
-      const kb = Math.floor(k / block);
-      return kb === own ? k <= q : chosen.has(kb);
-    });
+    const complete = block > 1 ? Math.floor((q + 1) / block) : q;
+    const chosen = new Set(Array.from({ length: complete }, (_, b) => b).sort((a, b) => hash(q, a) - hash(q, b)).slice(0, keep));
+    return Array.from({ length: n }, (_, k) => chosen.has(Math.floor(k / block)) || (k <= q && Math.floor(k / block) >= complete));
   });
   return { block, blocks, keep, rows };
 }

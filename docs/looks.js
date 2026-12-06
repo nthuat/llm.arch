@@ -55,7 +55,7 @@ export const LOOKS = {
     inset: "mask",
     fact: (m) => {
       const f = m.facts;
-      if (have(f, "tokenBudget", "budgetBlocks", "blockSize")) return { key: m.short, text: `Each query reads [${n(f.tokenBudget)}] tokens: its top [${n(f.budgetBlocks)}] blocks of [${n(f.blockSize)}], scored by the indexer.` };
+      if (have(f, "tokenBudget", "budgetBlocks", "blockSize")) return { key: m.short, text: `Each query reads its top [${n(f.budgetBlocks)}] complete blocks of [${n(f.blockSize)}] ([${n(f.tokenBudget)}] tokens), plus up to [${n(f.blockSize - 1)}] tokens of its unfinished block.` };
       return have(f, "topK") ? { key: m.short, text: `Each query reads only its top [${n(f.topK)}] earlier tokens, picked by a small indexer.` } : null;
     },
   },

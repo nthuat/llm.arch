@@ -19,10 +19,12 @@ const MASK_W = 232;
 /** The mask of QSA (blocks of keys) or DSA (single tokens): rows are queries, columns are keys, a filled cell is a key that query reads. */
 export function maskRow(m, arch, T) {
   const color = kindColor(T, "full_attention");
-  const { block, blocks, rows } = blockMask(m.facts.blockSize);
+  const { block, blocks, keep, rows } = blockMask(m.facts.blockSize);
   const gridW = MASK_TOKENS * PITCH + (blocks - 1) * (block > 1 ? BLOCK_GAP : 0);
   const gridH = MASK_TOKENS * PITCH;
-  const drawn = block > 1 ? `Drawn small: ${MASK_TOKENS} tokens, blocks of ${block}.` : `Drawn small: ${MASK_TOKENS} tokens.`;
+  const drawn = block > 1
+    ? `Each query reads its best complete blocks, plus the tokens of its unfinished block. Drawn small: ${MASK_TOKENS} tokens, blocks of ${block}, a budget of ${keep}\u00a0block${keep === 1 ? "" : "s"}.`
+    : `Drawn small: ${MASK_TOKENS} tokens.`;
   const caption = wrapRich(`Rows are queries, columns are keys. A filled cell is a key that query reads; the amber row is one token's. ${drawn}`, FONT.sentence, MASK_W);
   const head = 18;
   return {

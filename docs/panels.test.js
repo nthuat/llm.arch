@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MODEL_IDS, archOf } from "../fixtures/models.js";
+import { blockMask } from "./maskgen.js";
 import { PANEL_W, panelsOf } from "./panels.js";
 import { THEMES } from "./svg.js";
 
@@ -31,6 +32,24 @@ describe("the attention panel", () => {
     assert.match(linear, /STATE PER HEAD/);
     assert.match(linear, /A KV CACHE WOULD/);
     assert.doesNotMatch(linear, /KEYS →/);
+  });
+
+  it("captions the QSA mask with the rule it draws: complete blocks compete, the unfinished block's tokens are added", () => {
+    assert.match(flat(draw(qwen4, 3, "attn")), /Each query reads its best complete blocks, plus the tokens of its unfinished block\. Drawn small: 12 tokens, blocks of 4, a budget of 1 block\./);
+  });
+
+  it("draws a QSA query reading its budget of complete blocks, its own block competing once complete, plus its unfinished block's tokens", () => {
+    const { block, keep, rows } = blockMask(4);
+    rows.forEach((row, q) => {
+      const complete = Math.floor((q + 1) / block);
+      const read = row.flatMap((hit, k) => (hit ? [k] : []));
+      const tail = read.filter((k) => k >= complete * block);
+      const blocks = new Set(read.filter((k) => k < complete * block).map((k) => Math.floor(k / block)));
+      assert.ok(read.every((k) => k <= q), `query ${q} reads only earlier keys`);
+      assert.equal(blocks.size, Math.min(keep, complete), `query ${q} reads its budget of complete blocks`);
+      for (const b of blocks) assert.ok([0, 1, 2, 3].every((i) => row[b * block + i]), `query ${q} reads all of block ${b}`);
+      assert.deepEqual(tail, Array.from({ length: (q + 1) % block }, (_, i) => complete * block + i), `query ${q} reads its unfinished block's tokens`);
+    });
   });
 
   it("shows the cache bars for a layer that keeps a cache and none for one that keeps a state", () => {

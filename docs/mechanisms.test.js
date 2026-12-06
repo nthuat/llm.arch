@@ -155,6 +155,16 @@ describe("sparse_attention", () => {
     assert.equal(m.short, "QSA");
     assert.deepEqual(m.facts, { tokenBudget: 64, blockSize: 4, budgetBlocks: 16, indexerHeads: 4, indexerKvHeads: 1, indexerHeadDim: 4 });
   });
+  it("explains the QSA indexer in the order Qwen4MoeTextQSAIndexer.forward and select_compression_indices run it", () => {
+    const { explain } = only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "sparse_attention");
+    assert.match(explain, /index_qk_proj gives each token 4 query heads and 1 key of 128 dims\./);
+    assert.match(explain, /The query heads are RMS-normalised and rotated \(RoPE\) at the token's position\./);
+    assert.match(explain, /Keys are taken in groups of 4 tokens: each group's keys are averaged, then RMS-normalised and rotated at the group's first position\./);
+    assert.match(explain, /A group's score is ReLU\(q·k\) summed over the 4 query heads, divided by √128\./);
+    assert.match(explain, /Only complete groups compete: the top 512 \(2048 tokens\) are kept\./);
+    assert.match(explain, /The tokens of the unfinished group, at most 3, are added outside the budget\./);
+    assert.match(explain, /Attention then reads the selected tokens only\.$/);
+  });
   it("derives the indexer head count from the projection when the config lacks it", () => {
     assert.equal(only(detect({}, layers(4, qsa)), "sparse_attention").facts.indexerHeads, 4);
   });
