@@ -83,6 +83,54 @@ describe("the residual panel", () => {
   });
 });
 
+describe("the n-gram embedding panel", () => {
+  const ids = (arch, layer) => panelsOf(arch, layer, T).map((p) => p.id);
+  const withFacts = (facts) => ({ ...qwen4, mechanisms: qwen4.mechanisms.map((m) => (m.id === "ngram_embedding" ? { ...m, facts: { ...m.facts, ...facts } } : m)) });
+  it("comes last, on the layer that holds the module and on no other", () => {
+    assert.deepEqual(ids(qwen4, 1), ["ffn", "attn", "norm1", "ngram"]);
+    for (const layer of [0, 2, 3, 39]) assert.ok(!ids(qwen4, layer).includes("ngram"));
+    assert.ok(!ids(archOf("Qwen__Qwen3-0.6B"), 0).includes("ngram"));
+  });
+  it("says what is looked up, from the config's n-gram size, heads and width", () => {
+    const text = flat(draw(qwen4, 1, "ngram"));
+    assert.match(text, /Embedding added in layer 1/);
+    assert.match(text, /hash of itself and the 1–2 tokens before it/);
+    assert.match(text, /2–3-grams × 8 heads = 16 lookups · 2,048-wide vector/);
+    assert.match(text, /Each head picks one row of 128 values from the table/);
+  });
+  it("draws the key, value and conv shapes of the tensors, with the per-stream key", () => {
+    const text = words(draw(qwen4, 1, "ngram"));
+    assert.match(text, /key_proj \| 2,048 → 8,192 \| one key per stream: 4 × 2,048/);
+    assert.match(text, /value_proj \| 2,048 → 2,048 \| one value, shared by the streams/);
+    assert.match(text, /conv1d \| 8,192 channels × 4 \| depthwise, per channel/);
+    assert.match(text, /20\.50B params/);
+  });
+  it("says how the gate and the conv work, and where the tables are counted", () => {
+    const text = flat(draw(qwen4, 1, "ngram"));
+    assert.match(text, /Each of the 4 streams has its own key/);
+    assert.match(text, /a sigmoid of the match scales the one shared value/);
+    assert.match(text, /causal depthwise conv, kernel 4 with dilation 3 and SiLU/);
+    assert.match(text, /20\.48B values in 128 shards, 36% of the model\. They count under the token embedding/);
+  });
+  it("draws one lane per n-gram order, the current token in each, and the joined vector", () => {
+    const svg = draw(qwen4, 1, "ngram");
+    const text = words(svg);
+    assert.match(text, /TOKENS \| HASH \| 8 HEADS \| JOINED/);
+    assert.match(text, /t−1 \| t \| 2-gram.*t−2 \| t−1 \| t \| 3-gram/);
+    assert.match(text, /2,048 values/);
+    assert.equal((svg.match(new RegExp(`stroke="${T.amber}" stroke-width="1.4"`, "g")) ?? []).length, 2);
+    const four = words(draw(withFacts({ ngramSize: 4 }), 1, "ngram"));
+    assert.match(four, /4-gram/);
+    assert.match(four, /t−3 \| t−2 \| t−1 \| t \| 4-gram/);
+  });
+  it("writes ? for a number the checkpoint does not give, and leaves the picture out without the n-gram size", () => {
+    const bare = withFacts({ ngramSize: undefined, hashHeadsPerOrder: undefined, embedDim: undefined, convKernel: undefined });
+    const text = flat(draw(bare, 1, "ngram"));
+    assert.match(text, /n-grams × \? heads · \?-wide vector/);
+    assert.doesNotMatch(text, /TOKENS|undefined|NaN/);
+  });
+});
+
 describe("the attention panel's matrices", () => {
   it("puts the output projection named dense under OUT (Phi-2, Pythia) and the fused query_key_value under IN (Pythia)", () => {
     assert.match(words(draw(archOf("microsoft__phi-2"), 0, "attn")), /IN \| q_proj .* v_proj \| 2,560 → 2,560 \| 32 heads × 80 \| OUT \| dense \| 2,560 → 2,560 \| back to the stream/);

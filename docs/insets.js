@@ -4,7 +4,7 @@
 import { fmtInt } from "./arch.js";
 import { LOOKS } from "./looks.js";
 import { MASK_TOKENS, blockMask } from "./maskgen.js";
-import { FONT, arrowUp, kindColor, line, monoW, rect, text, tint, wash, wrapRich } from "./svg.js";
+import { FONT, arrowRight, arrowUp, kindColor, line, monoW, rect, rich, text, tint, wash, wrapRich } from "./svg.js";
 
 const CAPTION_LINE = 17;
 const label = (T, x, y, s, fill) => text(T, x, y, s, { size: FONT.label, mono: true, fill: fill ?? T.quiet, weight: 700, ls: 0.8 });
@@ -114,5 +114,68 @@ export function streamsRow(m, arch, T) {
   };
 }
 
+// ---------- n-gram embedding: the last tokens, hashed into table rows, joined into one vector ----------
+
+const NGRAM_W = 560;
+const MAX_CELLS = 8;
+const HASH_W = 54;
+
+/** The text of the chip for the token `back` places before the current one. */
+const tokenName = (back) => (back === 0 ? "t" : `t−${back}`);
+
+/**
+ * One lane per n-gram order, from pairs up: the last k tokens go into a hash, the hash picks one 128-wide row per head, and all the rows are
+ * joined into one vector. The current token t is in every lane, which is why a word's own vector always comes along.
+ * Needs the n-gram size from the config; with none the picture is left out.
+ */
+export function ngramRow(m, arch, T) {
+  const color = T.op.embed;
+  const { ngramSize: size, hashHeadsPerOrder: heads, embedDim } = m.facts;
+  if (!Number.isInteger(size) || size < 2 || !Number.isInteger(heads) || heads < 1) return null;
+  const lanes = size - 1;
+  const pitch = Math.min(44, Math.floor(150 / size));
+  const chip = pitch - 6;
+  const shown = Math.min(heads, MAX_CELLS);
+  const tokensW = size * pitch - 6;
+  const hashX = tokensW + 22;
+  const headsX = hashX + HASH_W + 22;
+  const headsW = shown * 16 - 3;
+  const joinX = headsX + headsW + 14;
+  const barX = joinX + 24;
+  const barCells = lanes * shown;
+  const cellPitch = Math.min(13, 190 / barCells);
+  const laneY = (i) => 36 + i * 36;
+  const bottom = laneY(lanes - 1) + 11;
+  const dim = Number.isInteger(embedDim) ? embedDim / (lanes * heads) : null;
+  const rowText = Number.isInteger(dim) ? `one row of [${fmtInt(dim)}] values from the table` : "one row from the table";
+  return {
+    w: NGRAM_W, h: bottom + 52, below: true,
+    draw(x, y) {
+      const out = [label(T, x, y + 10, "TOKENS"), label(T, x + hashX, y + 10, "HASH"), label(T, x + headsX, y + 10, `${fmtInt(heads)} HEADS`), label(T, x + barX, y + 10, "JOINED")];
+      const wire = (x1, y1, x2, y2) => line(x + x1, y + y1, x + x2, y + y2, T.muted, 1);
+      for (let i = 0; i < lanes; i++) {
+        const cy = laneY(i);
+        for (let c = size - (i + 2); c < size; c++) {
+          const now = c === size - 1;
+          out.push(rect(x + c * pitch, y + cy - 11, chip, 22, { fill: now ? wash(T, T.amber, 0.12) : T.paper, stroke: now ? T.amber : T.hair2, sw: now ? 1.4 : 1, rx: 6 }));
+          out.push(text(T, x + c * pitch + chip / 2, y + cy + 4, tokenName(size - 1 - c), { size: FONT.label, mono: true, anchor: "middle", fill: now ? T.amber : T.ink, weight: now ? 700 : 400 }));
+        }
+        out.push(wire(tokensW, cy, hashX - 6, cy), arrowRight(x + hashX - 6, y + cy, T.muted));
+        out.push(rect(x + hashX, y + cy - 11, HASH_W, 22, { fill: wash(T, color, 0.1), stroke: tint(color, 0.85), rx: 6 }), text(T, x + hashX + HASH_W / 2, y + cy + 4, `${i + 2}-gram`, { size: FONT.label, mono: true, anchor: "middle" }));
+        out.push(wire(hashX + HASH_W, cy, headsX - 6, cy), arrowRight(x + headsX - 6, y + cy, T.muted));
+        for (let k = 0; k < shown; k++) out.push(rect(x + headsX + k * 16, y + cy - 11, 13, 22, { fill: wash(T, color, 0.2), stroke: tint(color, 0.85), rx: 2.5 }));
+        out.push(wire(headsX + headsW, cy, joinX, cy));
+      }
+      out.push(wire(joinX, laneY(0), joinX, laneY(lanes - 1)));
+      const mid = (laneY(0) + laneY(lanes - 1)) / 2;
+      out.push(wire(joinX, mid, barX - 6, mid), arrowRight(x + barX - 6, y + mid, T.muted));
+      for (let k = 0; k < barCells; k++) out.push(rect(x + barX + k * cellPitch, y + mid - 11, cellPitch - 2, 22, { fill: wash(T, color, 0.2), stroke: tint(color, 0.85), sw: 0.8, rx: 1.5 }));
+      out.push(text(T, x + barX, y + mid + 28, Number.isInteger(embedDim) ? `${fmtInt(embedDim)} values` : "one vector", { size: FONT.label, mono: true, fill: T.muted }));
+      out.push(rich(T, x, y + bottom + 26, `Every n-gram holds the current token {t}. Each head picks ${rowText}.`, { size: FONT.sentence, fill: T.muted }));
+      return out.join("");
+    },
+  };
+}
+
 /** The illustration rows by the id a look names. */
-export const INSETS = { mask: maskRow, state: stateRow, streams: streamsRow };
+export const INSETS = { mask: maskRow, state: stateRow, streams: streamsRow, ngram: ngramRow };

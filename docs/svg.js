@@ -112,6 +112,8 @@ export const rect = (x, y, w, h, { fill = "none", stroke = "none", sw = 1, rx = 
 
 export const arrowUp = (x, y, color) => `<path d="M${f1(x - 3.5)} ${f1(y + 6)} L${f1(x)} ${f1(y)} L${f1(x + 3.5)} ${f1(y + 6)} Z" fill="${color}"/>`;
 
+export const arrowRight = (x, y, color) => `<path d="M${f1(x)} ${f1(y - 3.5)} L${f1(x + 6)} ${f1(y)} L${f1(x)} ${f1(y + 3.5)} Z" fill="${color}"/>`;
+
 export const arrowLeft = (x, y, color) => `<path d="M${f1(x + 6)} ${f1(y - 3.5)} L${f1(x)} ${f1(y)} L${f1(x + 6)} ${f1(y + 3.5)} Z" fill="${color}"/>`;
 
 /** A small outlined label. Returns its width so a row of them can be centred. */

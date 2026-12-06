@@ -1,14 +1,14 @@
 // Pure: the zoom panels to the right of the stack: attention, feed-forward and residual.
 // A panel is a title, one plain sentence on what the part does and why, and a stack of rows: weight glyphs drawn to their real
 // shapes, facts, and the illustration of a mechanism. Rows are measured first and drawn into the panel's width.
-import { ffnAct, fmtInt, fmtParams, gatedFfn, isRouted } from "./arch.js";
+import { ffnAct, fmtInt, fmtParams, gatedFfn, isRouted, totalParams } from "./arch.js";
 import { INSETS } from "./insets.js";
-import { looksAt } from "./looks.js";
+import { looksAt, mechanismAt } from "./looks.js";
 import { attnNames } from "./names.js";
-import { FONT, kindColor, line, monoW, rect, rich, richW, text, tint, wash, wrapRich } from "./svg.js";
+import { FONT, kindColor, line, monoW, rect, rich, richW, text, tint, wash, wrapJoints, wrapRich } from "./svg.js";
 import { matricesOf, scaleOf } from "./weights.js";
 
-/** @typedef {{ id: "ffn" | "attn" | "norm1", color: string, h: number, needs: number, draw: (x: number, y: number, w: number) => string }} Panel `needs` is the widest row's natural width, which must fit the panel. */
+/** @typedef {{ id: "ffn" | "attn" | "norm1" | "ngram", color: string, h: number, needs: number, draw: (x: number, y: number, w: number) => string }} Panel `needs` is the widest row's natural width, which must fit the panel. */
 
 export const PANEL_W = 648;
 const PAD = 20;
@@ -112,14 +112,14 @@ const titleW = (s) => monoW(s, FONT.label) + s.length * 0.6 + 14;
 
 /**
  * Glyph groups on one scale. Each glyph is `in` wide and `out` tall, so a GQA model's thin k and v show beside a wide q.
- * An item may carry `label`, `role` (a plain third line), `hot` (a stronger fill) and `split` (a line across the middle, for a fused matrix).
+ * An item may carry `label`, `shape` (in place of "in → out"), `role` (a plain third line), `hot` (a stronger fill) and `split` (a line across the middle, for a fused matrix).
  * The glyphs sit on one line when they fit `maxW`, with the wide spacing if there is room and the tight if not; otherwise they flow onto more lines.
  */
 function glyphRow(T, groups, { maxPx, color, scale = scaleOf(groups.flatMap((g) => g.items), maxPx), maxW = INNER }) {
   const { f, unit } = scale;
   const size = (v) => Math.max(1.5, f(v));
   const cells = groups.flatMap((g, gi) => g.items.map((m, i) => {
-    const lines = [m.label ?? m.name, `${n(m.in)} → ${n(m.out)}${m.packed ? " · packed" : ""}`, m.role].filter(Boolean);
+    const lines = [m.label ?? m.name, m.shape ?? `${n(m.in)} → ${n(m.out)}${m.packed ? " · packed" : ""}`, m.role].filter(Boolean);
     const w = size(m.in);
     return { m, w, h: size(m.out), lines, group: gi, title: i === 0 ? g.title : null, span: Math.max(w, ...lines.map((l) => monoW(l, FONT.label))) };
   }));
@@ -182,17 +182,7 @@ function glyphRow(T, groups, { maxPx, color, scale = scaleOf(groups.flatMap((g) 
 // ---------- the frame ----------
 
 const SUB = 12;
-
-/** The sub-label cut at its " · " joints into lines no wider than `width`, so a long one wraps instead of running past the panel. */
-function wrapSub(s, width) {
-  const lines = [];
-  for (const part of s.split(" · ")) {
-    const last = lines.at(-1);
-    if (last && monoW(`${last} · ${part}`, SUB) <= width) lines[lines.length - 1] = `${last} · ${part}`;
-    else lines.push(part);
-  }
-  return lines;
-}
+const wrapSub = (s, width) => wrapJoints(s, SUB, width);
 
 /** A panel: its title, a one-sentence lead, a sub-label of the real numbers, rows, and a note at the bottom right. */
 function frame(T, id, { color, kicker, title, lead, right, sub, rows, note }) {
@@ -422,6 +412,49 @@ function ffnPanel(arch, layer, T) {
   });
 }
 
+// ---------- n-gram embedding ----------
+
+/** The n-gram embedding: what it looks up, the matrices of the layer's module on one scale, and how it gates and smooths what it adds. */
+function ngramPanel(arch, layer, T, hit) {
+  const color = T.op.embed;
+  const d = arch.dims;
+  const f = hit.m.facts;
+  const u = (x) => x ?? "?";
+  const groups = layer.tensors.ngram;
+  const mats = matricesOf(groups, arch.quant, { hidden: d.hidden });
+  const conv = groups.find((g) => /(^|\.)conv1d\./.test(g.pattern) && g.shapes[0].shape.length === 3)?.shapes[0].shape;
+  const key = mats.find((x) => x.name === "key_proj");
+  const value = mats.find((x) => x.name === "value_proj");
+  const streams = mechanismAt(arch, layer.index, "hyper_connections")?.facts.branches ?? (key && value ? key.out / value.out : null);
+  const lookups = Number.isInteger(f.ngramSize) && Number.isInteger(f.hashHeadsPerOrder) ? (f.ngramSize - 1) * f.hashHeadsPerOrder : null;
+  const total = totalParams(arch);
+  const params = sum(groups) + (f.tableParams ?? 0);
+  const kernel = conv?.[2] ?? f.convKernel;
+  const items = [
+    ...(key ? [{ ...key, role: streams ? `one key per stream: ${streams} × ${n(key.out / streams)}` : "one key per stream" }] : []),
+    ...(value ? [{ ...value, role: "one value, shared by the streams" }] : []),
+  ];
+  const convItem = conv ? [{ name: "conv1d", in: conv[2], out: conv[0], shape: `${n(conv[0])} channels × ${conv[2]}`, role: "depthwise, per channel" }] : [];
+  const glyphGroups = [{ title: "PROJECTIONS", items }, { title: "CONV", items: convItem }].filter((g) => g.items.length);
+  const glyphs = glyphGroups.length ? glyphRow(T, glyphGroups, { maxPx: 72, color }) : null;
+  const picture = INSETS.ngram(hit.m, arch, T);
+  const share = total && f.tableParams ? Math.round((100 * f.tableParams) / total) : null;
+  const facts = [
+    { key: "GATE", text: `Each of the [${u(streams)}] streams has its own key, made from the looked-up vector. It is compared with that stream, which the module reads only here, and a sigmoid of the match scales the one shared value.` },
+    { key: "CONV", text: `The gated value goes through a causal depthwise conv${kernel ? `, kernel [${kernel}]` : ""}${Number.isInteger(f.ngramSize) ? ` with dilation [${f.ngramSize}]` : ""} and SiLU, and the result is added back to it, so neighbouring tokens' lookups bleed in.` },
+    ...(f.tableParams ? [{ key: "TABLES", text: `[${fmtParams(f.tableParams)}] values${f.tableShards ? ` in [${n(f.tableShards)}] shards` : ""}${share ? `, [${share}%] of the model` : ""}. They count under the token embedding, not under this layer.` }] : []),
+  ].map((x) => fact(T, x, color, INNER));
+  const rows = [...(picture ? [picture, gap(10)] : []), ...(glyphs ? [{ h: glyphs.h, w: glyphs.w, draw: (x, y) => glyphs.draw(x, y) }, gap(14)] : [mono(T, NO_SHAPES), gap(6)]), column(facts)];
+  const grams = Number.isInteger(f.ngramSize) ? `2–${f.ngramSize}-grams` : "n-grams";
+  return frame(T, "ngram", {
+    color, kicker: "N-GRAM", title: `Embedding added in layer ${layer.index}`,
+    lead: `Each token is looked up as a hash of itself and the ${Number.isInteger(f.ngramSize) ? `[1–${f.ngramSize - 1}]` : "few"} tokens before it, and the vector found is added to every residual stream at the start of this layer.`,
+    right: params ? `[${fmtParams(params)}] params` : null,
+    sub: `${grams} × ${u(f.hashHeadsPerOrder)} heads${lookups ? ` = ${lookups} lookups` : ""} · ${Number.isInteger(f.embedDim) ? n(f.embedDim) : "?"}-wide vector`,
+    rows, note: glyphs?.note,
+  });
+}
+
 // ---------- residual ----------
 
 function residualPanel(arch, layer, T, hit) {
@@ -443,11 +476,14 @@ function residualPanel(arch, layer, T, hit) {
 }
 
 /**
- * The panels for layer `layerIndex`, top to bottom in the order their parts read from the top of the stack: feed-forward, attention, residual.
+ * The panels for layer `layerIndex`, top to bottom in the order their parts read from the top of the stack: feed-forward, attention, residual,
+ * and last the side input a layer starts with.
  * @returns {Panel[]}
  */
 export function panelsOf(arch, layerIndex, T) {
   const layer = arch.layers[layerIndex] ?? arch.layers[0];
-  const streams = looksAt(arch, layer.index).find(({ look }) => look.streams);
-  return [ffnPanel(arch, layer, T), attentionPanel(arch, layer, T), ...(streams ? [residualPanel(arch, layer, T, streams)] : [])];
+  const looks = looksAt(arch, layer.index);
+  const streams = looks.find(({ look }) => look.streams);
+  const input = looks.find(({ look }) => look.input);
+  return [ffnPanel(arch, layer, T), attentionPanel(arch, layer, T), ...(streams ? [residualPanel(arch, layer, T, streams)] : []), ...(input ? [ngramPanel(arch, layer, T, input)] : [])];
 }
