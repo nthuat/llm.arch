@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
-import { PARTS, buildArch, collapse, configEntries, period, summarize, totalParams } from "./arch.js";
+import { PARTS, buildArch, collapse, configEntries, drawnParts, period, summarize, totalParams } from "./arch.js";
 import { renderSvg } from "./diagram.js";
 import { HfError, fetchModel, parseRepoInput } from "./hf.js";
 import { archOf } from "../fixtures/models.js";
@@ -266,6 +266,20 @@ describe("diagram", () => {
     for (const id of ["embed", "norm1", "attn", "norm2", "ffn", "final_norm", "head"]) assert.match(svg, new RegExp(`data-part="${id}"`));
     assert.equal((svg.match(/stroke="#a24a08" stroke-width="2.5"/g) ?? []).length, 1);
     assert.equal((renderSvg(arch, { part: null }).match(/stroke-width="2.5"/g) ?? []).length, 0);
+  });
+  it("names each norm by the kind the model uses", () => {
+    const names = (id) => [...new Set([...renderSvg(archOf(id)).matchAll(/aria-label="([^"]*Norm[^"]*)"/g)].map((m) => m[1]))];
+    assert.deepEqual(names("bigcode__starcoder2-3b"), ["LayerNorm 1", "LayerNorm 2", "Final LayerNorm"]);
+    assert.deepEqual(names("microsoft__phi-2"), ["LayerNorm", "Final LayerNorm"]); // its only norm in a layer has no number
+    assert.deepEqual(names("Qwen__Qwen3-0.6B"), ["RMSNorm 1", "RMSNorm 2", "Final RMSNorm"]);
+    assert.deepEqual(["norm1", "norm2", "final_norm"].map((id) => PARTS[id].label(archOf("EleutherAI__pythia-160m"))), ["LayerNorm 1", "LayerNorm 2", "Final LayerNorm"]);
+  });
+  it("offers a part only when the figure draws it", () => {
+    const core = ["norm1", "norm2", "attn", "ffn", "embed", "final_norm", "head"];
+    assert.deepEqual(drawnParts(archOf("Qwen__Qwen3-0.6B")), core);
+    assert.deepEqual(drawnParts(archOf("microsoft__phi-2")), core.filter((id) => id !== "norm2"));
+    assert.deepEqual(drawnParts(archOf("microsoft__phi-2", { configOnly: true })), core.filter((id) => id !== "norm2"));
+    assert.deepEqual(drawnParts(archOf("deepseek-ai__DeepSeek-V3")), ["mtp", ...core]);
   });
   it("MLA shows the KV latent and separate q/k and v head dims instead of hidden / heads", () => {
     const cfg = { ...BASE, kv_lora_rank: 512, qk_nope_head_dim: 128, qk_rope_head_dim: 64, v_head_dim: 128 };

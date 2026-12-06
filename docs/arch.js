@@ -57,6 +57,7 @@ const ratio = (a, b) => +(a / b).toFixed(2);
 // diagram blocks and the explanations. Order matters: first match wins.
 // `side` parts are tested first and win even when the name contains `layers.N.`.
 // `bucket` is the param-breakdown group the part belongs to.
+// `label(arch)` and `explain(arch, layer)` are what the page calls the part and says about it in this model.
 
 function attnExplain(arch, layer) {
   const { heads, kvHeads } = arch.dims;
@@ -106,41 +107,41 @@ const normExplain = (arch, where) =>
 
 export const PARTS = {
   mtp: {
-    label: "MTP head", scope: "global", side: true, bucket: "mtp",
+    label: () => "MTP head", scope: "global", side: true, bucket: "mtp",
     match: /(^|\.)mtp/, configKeys: /mtp|nextn|speculative/,
     explain: () => "Multi-token prediction: an extra prediction head with its own transformer layer. It is used for speculative decoding to draft several tokens ahead, and it is not on the main forward path.",
   },
   vision: {
-    label: "Vision tower", scope: "global", side: true, bucket: "vision",
+    label: () => "Vision tower", scope: "global", side: true, bucket: "vision",
     match: /(^|\.)(visual|vision_tower|vision_model)\./, configKeys: /vision|image|patch|visual|video/,
     explain: () => "A vision encoder turns images into embeddings that are fed to the language model as extra tokens. It does not run for text-only input.",
   },
   norm1: {
-    label: "RMSNorm 1", scope: "layer", bucket: "core",
+    label: (arch) => (arch.block.stations.includes("norm2") ? `${normKind(arch)} 1` : normKind(arch)), scope: "layer", bucket: "core",
     match: /(input_layernorm|attn_norm|attention_norm|\bln_1|\.norm1|pre_attention_layernorm)/,
     configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$/,
     explain: (arch) => normExplain(arch, arch.block.stations.includes("norm2") ? "before attention" : "before attention and the feed-forward block, which both read its output"),
   },
   norm2: {
-    label: "RMSNorm 2", scope: "layer", bucket: "core",
+    label: (arch) => `${normKind(arch)} 2`, scope: "layer", bucket: "core",
     match: /(post_attention_layernorm|pre_feedforward_layernorm|post_feedforward_layernorm|ffn_norm|mlp_norm|\bln_2|\.norm2|pre_mlp_layernorm)/,
     configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$/,
     explain: (arch) => normExplain(arch, "before the feed-forward block"),
   },
   attn: {
-    label: "Attention", scope: "layer", bucket: "core",
+    label: () => "Attention", scope: "layer", bucket: "core",
     match: /(self_attn|linear_attn|attention|\.attn\.|mixer|conv1d|(^|[._])(q|k|v|o|qkv)_proj|in_proj|out_proj|A_log|dt_bias|kv_a_|kv_b_|q_a_|q_b_)/,
     configKeys: /head|attn|attention|rope|rotary|window|kv_lora|q_lora|qk_|layer_types|gqa|linear_|conv|position|sliding|nope|chunk/,
     explain: attnExplain,
   },
   ffn: {
-    label: "Feed forward", scope: "layer", bucket: "core",
+    label: () => "Feed forward", scope: "layer", bucket: "core",
     match: /(mlp|moe|ffn|feed_forward|expert|router|gate_proj|up_proj|down_proj)/,
     configKeys: /expert|moe|intermediate|hidden_act|router|mlp|shared|topk|top_k|dense|routed|n_group|scoring/,
     explain: ffnExplain,
   },
   embed: {
-    label: "Token embedding", scope: "global", side: true, bucket: "embedding", // n-gram tables can sit inside layers
+    label: () => "Token embedding", scope: "global", side: true, bucket: "embedding", // n-gram tables can sit inside layers
     match: /embed|(^|\.)(wte|tok_embeddings)\./, configKeys: /vocab|embed|ngram|tie_word|pad_token/,
     explain: (arch) => {
       const extra = arch.globals.embed.some((g) => /ngram|shard/.test(g.pattern))
@@ -150,13 +151,13 @@ export const PARTS = {
     },
   },
   final_norm: {
-    label: "Final RMSNorm", scope: "global", bucket: "core",
+    label: (arch) => `Final ${normKind(arch)}`, scope: "global", bucket: "core",
     match: /(^|\.)(norm|final_layernorm|final_norm|ln_f|norm_f)\.(weight|bias)$/,
     configKeys: /norm_eps|rms_norm|layer_norm|norm_type/,
     explain: (arch) => `The last ${normKind(arch)} before the output projection, so the logits are computed from a normalized hidden vector.`,
   },
   head: {
-    label: "Linear output layer", scope: "global", bucket: "embedding",
+    label: () => "Linear output layer", scope: "global", bucket: "embedding",
     match: /(^|\.)(lm_head|output|score)\.(weight|bias)/, configKeys: /vocab|tie_word|logit|lm_head/,
     explain: (arch) => {
       const why = arch.globals.head.length > 0
@@ -168,13 +169,22 @@ export const PARTS = {
     },
   },
   other: {
-    label: "Other tensors", scope: "global", bucket: "core",
+    label: () => "Other tensors", scope: "global", bucket: "core",
     match: /./, configKeys: /^$/,
     explain: (arch) => `Tensors that match no known block name, such as per-layer scalars or extra router state. There are ${arch.globals.other.length} global groups here; see each layer for the rest.`,
   },
 };
 
 export const PART_IDS = Object.keys(PARTS);
+
+/**
+ * The parts the figure draws for this model, in PARTS order: the stations of its layer block, the global parts, and the MTP head,
+ * vision tower and unmatched tensors only when it has them.
+ */
+export function drawnParts(arch) {
+  const stored = (id) => arch.globals[id].length > 0 || arch.layers.some((l) => l.tensors[id]?.length);
+  return PART_IDS.filter((id) => (PARTS[id].scope === "layer" ? arch.block.stations.includes(id) : ["mtp", "vision", "other"].includes(id) ? stored(id) : true));
+}
 const idsOf = (scope) => PART_IDS.filter((id) => PARTS[id].scope === scope);
 export const LAYER_PARTS = [...idsOf("layer"), "other"]; // unmatched tensors inside a layer land in "other"
 export const GLOBAL_PARTS = idsOf("global");

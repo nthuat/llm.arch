@@ -1,5 +1,5 @@
 // DOM for the detail panel. All text goes through textContent, so HF-supplied strings cannot inject markup.
-import { PARTS, PART_IDS, configEntries, fmtInt, fmtParams, totalParams } from "./arch.js";
+import { PARTS, configEntries, drawnParts, fmtInt, fmtParams, totalParams } from "./arch.js";
 import { formatLayers } from "./mechanisms.js";
 
 export function h(tag, attrs = {}, ...kids) {
@@ -25,10 +25,9 @@ function layerHeading(arch, layer) {
 }
 
 function partButtons(arch, part, onPart) {
-  const present = (id) => !["mtp", "vision", "other"].includes(id) || arch.globals[id].length > 0 || arch.layers.some((l) => l.tensors[id]?.length);
   return h("div", { class: "parts", role: "group", "aria-label": "Blocks" },
-    PART_IDS.filter(present).map((id) =>
-      h("button", { type: "button", "aria-pressed": String(id === part), onclick: () => onPart(id) }, PARTS[id].label)));
+    drawnParts(arch).map((id) =>
+      h("button", { type: "button", "aria-pressed": String(id === part), onclick: () => onPart(id) }, PARTS[id].label(arch))));
 }
 
 function configSection(source, part) {
@@ -111,7 +110,7 @@ export function panelNodes({ source, arch, layerIndex, part, onPart }) {
   const hasTensors = totalParams(arch) > 0;
   const head = part
     ? [
-        h("h2", {}, PARTS[part].label),
+        h("h2", {}, PARTS[part].label(arch)),
         h("p", { class: "sub" }, PARTS[part].scope === "layer" ? layerHeading(arch, layer) : "Not part of the repeated layers"),
         h("p", { class: "explain" }, PARTS[part].explain(arch, layer)),
         ...configSection(source, part),

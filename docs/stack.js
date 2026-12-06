@@ -1,7 +1,7 @@
 // Pure: the model column, bottom to top. Token ids, the embedding, the decoder blocks, the final norm and the LM head.
 // The selected layer's run of blocks is drawn in full, every other run as one short block that a click draws in full.
 // Measured first, then drawn: stackOf lays the column out in its own coordinates, with the top-left corner at (0, 0).
-import { ffnAct, fmtInt, normKind } from "./arch.js";
+import { PARTS, ffnAct, fmtInt, normKind } from "./arch.js";
 import { collect, looksAt } from "./looks.js";
 import { attnNames, glossOf } from "./names.js";
 import { FONT, THEMES, arrowUp, clickable, esc, f1, kindColor, line, monoW, pill, rect, text, tint, wash, wrapRich } from "./svg.js";
@@ -161,7 +161,7 @@ function drawStack(arch, layer, T, { glosses, selected, interactive }, bottom) {
   const geo = { blocks: {}, hops: {}, skips: {} };
   const anchors = {};
   const svg = [];
-  const part = (id, r, inner) => (interactive ? clickable(T, id, selected, r, inner) : inner);
+  const part = (id, r, inner) => (interactive ? clickable(T, id, PARTS[id].label(arch), selected, r, inner) : inner);
   const own = (id, top, w, hh, content) => part(id, { x: CX - w / 2, y: top, w, h: hh }, content);
   const waypoint = (id, cy, w, h) => { geo.blocks[id] = [CX, cy, w, h]; };
   const bun = (y1, y2) => bundle(T, CX, y1, y2, lines);

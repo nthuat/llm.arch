@@ -1,6 +1,5 @@
 // Pure: the theme tokens and the SVG primitives the figure is drawn with.
 // Nothing here reads module state. A primitive that needs a colour takes the theme as its first argument.
-import { PARTS } from "./arch.js";
 
 /**
  * The type sizes of the figure, in canvas units. The page shows the 1180-wide canvas at about 0.75, so a sentence of 13 reads at about
@@ -110,11 +109,11 @@ export function pill(T, x, y, label, color, { size = FONT.label, anchor = "start
 }
 
 /**
- * A clickable part of the figure: a `data-part` group the page wires up, with a ring in the mark colour when it is selected.
+ * A clickable part of the figure: a `data-part` group the page wires up, named `name`, with a ring in the mark colour when it is selected.
  * `box` is { x, y, w, h } of the part's box.
  */
-export function clickable(T, part, selected, { x, y, w, h }, inner) {
-  const label = esc(PARTS[part].label);
+export function clickable(T, part, name, selected, { x, y, w, h }, inner) {
+  const label = esc(name);
   const ring = selected === part
     ? `<rect x="${f1(x - 5)}" y="${f1(y - 5)}" width="${f1(w + 10)}" height="${f1(h + 10)}" rx="12" fill="none" stroke="${T.mark}" stroke-width="2.5"/>`
     : "";
