@@ -129,6 +129,23 @@ describe("feed-forward step", () => {
   });
 });
 
+describe("mixture-of-experts step", () => {
+  const moePicture = (id, layer) => {
+    const arch = archOf(id);
+    const steps = stepsFor(arch, sourceOf(id).config, layer, { position: 10 });
+    return renderStepSvg(arch, { layer, steps, idx: steps.findIndex((s) => s.id === "experts"), pos: 10 });
+  };
+  const texts = (svg) => [...svg.matchAll(/<text [^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+  it("draws the shared expert's gate in the combine where the checkpoint has it (Qwen4), and not where it does not (DeepSeek-V3)", () => {
+    const qwen4 = texts(moePicture("Qwen__Qwen4-35B-A3B", 3));
+    assert.ok(qwen4.includes("+ sigmoid(g) × s [2048]"), qwen4.join(" | "));
+    assert.ok(qwen4.includes("256 softmax") && qwen4.includes("8 experts,") && qwen4.includes("weights sum to 1"), qwen4.join(" | "));
+    const deepseek = texts(moePicture("deepseek-ai__DeepSeek-V3", 3));
+    assert.ok(deepseek.includes("+ s [7168], added to the sum"), deepseek.join(" | "));
+    assert.ok(!deepseek.some((t) => /sigmoid\(g\)/.test(t)));
+  });
+});
+
 describe("export", () => {
   it("carries no step state, whatever was last drawn on the page", () => {
     const before = renderSvg(arch, { layer: 0 });

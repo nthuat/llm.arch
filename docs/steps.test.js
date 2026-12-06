@@ -111,6 +111,32 @@ describe("experts stored as one stack per layer (Granite MoE)", () => {
   });
 });
 
+describe("the router and experts steps say what the MoE panel says", () => {
+  const at = (id, layer) => stepsFor(archOf(id), sourceOf(id).config, layer, { position: 10 });
+  const ops = (step) => step.ops.map((o) => `${o.label}: ${o.from} → ${o.to}`);
+  it("routes Qwen4 by softmax, then the top 8, rescaled, and gates its shared expert", () => {
+    const steps = at("Qwen__Qwen4-35B-A3B", 3);
+    assert.deepEqual(ops(byId(steps, "router")), ["router: x [2048] → 256 softmax probs", "top-k: 256 probs → 8 experts, weights sum to 1"]);
+    assert.match(byId(steps, "router").note, /^Softmax over all 256 experts' scores, then the top 8; their 8 weights are rescaled to sum to 1\. The router reads /);
+    assert.deepEqual(ops(byId(steps, "experts")).slice(3), ["shared expert: x [2048] → s [2048]", "shared_expert_gate: x [2048] → g [1], sigmoid(g) × s added to the sum"]);
+  });
+  it("routes DeepSeek-V3 by groups and adds its shared expert ungated", () => {
+    const steps = at("deepseek-ai__DeepSeek-V3", 3);
+    assert.deepEqual(ops(byId(steps, "router")), ["router: x [7168] → 256 sigmoid scores", "top-k in 4 of 8 groups: 256 scores + bias → 8 experts, weights × 2.5"]);
+    assert.deepEqual(ops(byId(steps, "experts")).slice(3), ["shared expert: x [7168] → s [7168], added to the sum"]);
+  });
+  it("routes gpt-oss and Granite by the top k of the scores, then a softmax over those k", () => {
+    assert.deepEqual(ops(byId(at("openai__gpt-oss-20b", 0), "router")), ["router: x [2880] → 32 scores", "top-k, softmax: 32 scores → 4 experts, softmax weights"]);
+    const granite = byId(at("ibm-granite__granite-3.1-1b-a400m-instruct", 0), "router");
+    assert.match(granite.note, /^The top 8 of the 32 experts' scores, then a softmax over those 8 gives their weights\./);
+  });
+  it("keeps the general words for a family whose router code was not read", () => {
+    const router = byId(at("poolside__Laguna-S-2.1", 2), "router");
+    assert.deepEqual(ops(router), ["router: x [3072] → 256 expert scores", "top-k: 256 scores → 10 experts + weights"]);
+    assert.match(router.note, /^Scores every expert, then keeps the top 10 for this token\./);
+  });
+});
+
 describe("per-layer head counts", () => {
   it("reads Q heads from each layer's q_proj, not the config", () => {
     const m = dense(BASE, 128);

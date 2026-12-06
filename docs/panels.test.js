@@ -80,6 +80,30 @@ describe("the feed-forward panel", () => {
     assert.equal((svg.match(new RegExp(`<rect[^>]* fill="${T.amber}"`, "g")) ?? []).length, 8 + 1);
   });
 
+  it("says the shared expert is gated by sigmoid(shared_expert_gate(x)) where the checkpoint has that tensor, and not on DeepSeek-V3", () => {
+    const qwen4Panel = draw(qwen4, 3, "ffn");
+    assert.match(flat(qwen4Panel), /SHARED The boxed cell is the shared expert: every token runs it, on top of its 8, scaled by sigmoid\(shared_expert_gate\(x\)\)\./);
+    assert.match(words(qwen4Panel), /\+ \| shared \| × σ\(gate\)/, "the gate is drawn where the panel draws the combine");
+    assert.match(flat(draw(archOf("Qwen__Qwen3-Next-80B-A3B-Instruct"), 3, "ffn")), /scaled by sigmoid\(shared_expert_gate\(x\)\)/);
+    const deepseek = draw(archOf("deepseek-ai__DeepSeek-V3"), 3, "ffn");
+    assert.match(flat(deepseek), /every token runs it, on top of its 8\./);
+    assert.doesNotMatch(words(deepseek), /shared_expert_gate|σ\(gate\)/);
+  });
+
+  it("says under the router matrix how the router picks, for each family whose code was read, and nothing for the others", () => {
+    const router = (id, layer) => {
+      const lines = words(draw(archOf(id), layer, "ffn")).split(" | ");
+      const role = lines[lines.indexOf("router") + 2];
+      return /^[A-Z ]+$/.test(role) ? null : role;
+    };
+    assert.equal(router("Qwen__Qwen4-35B-A3B", 3), "softmax → top 8 → sum to 1");
+    assert.equal(router("Qwen__Qwen3-Next-80B-A3B-Instruct", 3), "softmax → top 10 → sum to 1");
+    assert.equal(router("Qwen__Qwen3-30B-A3B", 0), "softmax → top 8 → sum to 1");
+    assert.equal(router("deepseek-ai__DeepSeek-V3", 3), "σ + bias → 4 of 8 groups → top 8");
+    assert.equal(router("openai__gpt-oss-20b", 0), "top 4 → softmax");
+    for (const id of ["poolside__Laguna-S-2.1", "upstage__Solar-Open2-250B"]) assert.equal(router(id, 2), null, id);
+  });
+
   it("labels packed expert weights with their logical shape", () => {
     const text = words(draw(archOf("openai__gpt-oss-20b"), 0, "ffn"));
     assert.match(text, /gate_up_proj \| 2,880 → 5,760 · packed \| MXFP4 · logical shape/);

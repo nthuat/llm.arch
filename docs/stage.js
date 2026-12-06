@@ -361,6 +361,7 @@ function moeScene(scene, { arch }) {
   const [score, pick] = scene.step("router").ops;
   const ops = scene.step("experts")?.ops ?? [];
   const shared = ops.find((op) => /shared/.test(op.label));
+  const gate = ops.find((op) => op.label === "shared_expert_gate");
   const [inner, each, combine] = ops;
   const grid = expertGrid(arch, router);
   const k = arch.moe?.topK ?? 2;
@@ -389,7 +390,7 @@ function moeScene(scene, { arch }) {
     wire(`M${SPINE},214 V192`, experts),
     ring(SPINE, 180, 12, experts, "Σ", 13),
     label(SPINE + 18, 176, combine?.to, experts, { max: 30 }),
-    shared ? label(SPINE + 18, 188, `+ ${shared.to}`, experts, { max: 30, color: T.faint }) : "",
+    shared ? label(SPINE + 18, 188, `+ ${gate ? `sigmoid(g) × ${shared.to}` : shared.to}`, experts, { max: 30, color: T.faint }) : "",
     wire(`M${SPINE},168 V120`, scene.state("residual2") ?? "pending"),
     ffnTop(scene, arch),
   ].join("");

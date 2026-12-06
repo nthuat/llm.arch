@@ -78,7 +78,7 @@ describe("mlpType comes from tensor evidence", () => {
   it("marks a dense first layer and MoE for the rest, and reads experts_top_k", () => {
     const arch = buildArch(source(MOE_CFG, MOE_SHAPES));
     assert.deepEqual(arch.layers.map((l) => l.mlpType), ["dense", "moe", "moe", "moe"]);
-    assert.deepEqual(arch.moe, { experts: 2, topK: 1, shared: 1, expertDim: 32 });
+    assert.deepEqual(arch.moe, { experts: 2, topK: 1, shared: 1, expertDim: 32, router: null, sharedGate: false });
   });
   it("groups experts of one layer into a single pattern with a count", () => {
     const ffn = buildArch(source(MOE_CFG, MOE_SHAPES)).layers[1].tensors.ffn;
@@ -244,6 +244,20 @@ describe("explanations", () => {
     const arch = buildArch(source({ ...MOE_CFG, num_experts: 256, experts_top_k: 10 }, MOE_SHAPES));
     assert.match(text(arch, "ffn", 1), /^A router sends each token to 10 of 256 experts plus 1 shared expert; only those run\./);
     assert.match(text(arch, "ffn", 0), /^This layer is dense/);
+  });
+});
+
+describe("the feed-forward part's explanation on an MoE layer", () => {
+  it("says how the router picks, cites the router's code, and says the shared expert is gated where it is", () => {
+    const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
+    const text = PARTS.ffn.explain(qwen4, qwen4.layers[3]);
+    assert.match(text, /^A router sends each token to 8 of 256 experts plus 1 shared expert; only those run\. Each expert is a small feed-forward block with hidden size 512\./);
+    assert.match(text, / The router: softmax over all 256 experts' scores, then the top 8; their 8 weights are rescaled to sum to 1 \(transformers\/src\/transformers\/models\/qwen4_moe\/modeling_qwen4_moe\.py, Qwen4MoeTextTopKRouter\)\./);
+    assert.match(text, / The shared expert's output is scaled by sigmoid\(shared_expert_gate\(x\)\) before it is added\.$/);
+    const deepseek = archOf("deepseek-ai__DeepSeek-V3");
+    assert.doesNotMatch(PARTS.ffn.explain(deepseek, deepseek.layers[3]), /shared_expert_gate/);
+    const laguna = archOf("poolside__Laguna-S-2.1");
+    assert.doesNotMatch(PARTS.ffn.explain(laguna, laguna.layers[2]), /The router:/);
   });
 });
 

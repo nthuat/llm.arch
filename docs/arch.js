@@ -1,5 +1,6 @@
 // Pure domain: ModelSource -> Arch. No DOM, no network.
 import { detectMechanisms } from "./mechanisms.js";
+import { routerOf } from "./routers.js";
 
 export const EXPERT_COUNT_KEYS = ["num_experts", "n_routed_experts", "num_local_experts", "moe_num_experts"];
 export const EXPERT_TOPK_KEYS = ["num_experts_per_tok", "experts_top_k", "num_experts_per_token", "moe_topk", "moe_k"];
@@ -93,7 +94,9 @@ function ffnExplain(arch, layer) {
     if (!m) return "This layer routes each token to a few expert feed-forward blocks; the config does not give the expert counts.";
     const shared = m.shared ? ` plus ${plural(m.shared, "shared expert")}` : "";
     const size = m.expertDim ? ` with hidden size ${fmtInt(m.expertDim)}` : "";
-    return `A router sends each token to ${m.topK} of ${m.experts} experts${shared}; only those run. Each expert is a small feed-forward block${size}.`;
+    const router = m.router ? ` The router: ${m.router.text[0].toLowerCase()}${m.router.text.slice(1, -1)} (${m.router.ref.replace(/ \((\w+)\)$/, ", $1")}).` : "";
+    const gate = m.sharedGate ? " The shared expert's output is scaled by sigmoid(shared_expert_gate(x)) before it is added." : "";
+    return `A router sends each token to ${m.topK} of ${m.experts} experts${shared}; only those run. Each expert is a small feed-forward block${size}.${router}${gate}`;
   }
   const width = ffnDim ? ` to ${fmtInt(ffnDim)}` : "";
   const base = gatedFfn(layer)
@@ -387,12 +390,17 @@ function globalLayerRule(cfg) {
   return SLIDING_EVERY_LAYER.has(cfg.model_type) ? () => false : () => true;
 }
 
-function moeOf(cfg) {
+/**
+ * The expert counts, the router's rule for a family whose code was read (routers.js), and whether the checkpoint gates its shared
+ * expert: Qwen2-MoE, Qwen3-Next and Qwen4 scale it by sigmoid(shared_expert_gate(x)); DeepSeek-V3 adds it as it is.
+ */
+function moeOf(cfg, tensors) {
   const experts = firstInt(cfg, EXPERT_COUNT_KEYS);
   const topK = firstInt(cfg, EXPERT_TOPK_KEYS);
   if (!experts || !topK) return null;
   const shared = firstInt(cfg, ["n_shared_experts", "num_shared_experts"]) ?? (cfg.shared_expert_intermediate_size ? 1 : 0);
-  return { experts, topK, shared, expertDim: cfg.moe_intermediate_size ?? null };
+  const sharedGate = shared > 0 && [...tensors.keys()].some((name) => /(^|\.)shared_expert_gate\.weight$/.test(name));
+  return { experts, topK, shared, expertDim: cfg.moe_intermediate_size ?? null, router: routerOf(cfg, experts, topK), sharedGate };
 }
 
 /**
@@ -532,7 +540,7 @@ export function buildArch(source) {
   const mtp = mtpLayersOf(cfg);
   const tiedHead = tieFlag && [...source.tensors.keys()].some((name) => classify(name, mtp).part === "embed");
   const scan = scanTensors(source.tensors, dims.layers, quant, tiedHead, mtp);
-  const moe = moeOf(cfg);
+  const moe = moeOf(cfg, source.tensors);
   const hasTensors = source.tensors.size > 0;
   const denseFirst = denseFirstOf(cfg);
   const isMoe = (i) => Boolean(hasTensors ? scan.layers[i].moe : moe && i >= denseFirst);

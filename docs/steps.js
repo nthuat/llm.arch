@@ -292,17 +292,19 @@ function denseStep(ctx) {
   });
 }
 
+/** The router's words come from the family's rule (routers.js), the one the MoE panel shows; a family whose code was not read gets general words. */
 function routerStep(ctx) {
   const m = ctx.arch.moe;
   const w = weights(ctx.ffn.router, m ? ctx.hidden * m.experts : 0);
   const E = m?.experts ?? "?";
+  const rule = m?.router;
   return step({
     id: "router", part: "ffn", title: "Router picks experts", ...matmul(w), approx: w.estimated || !m,
     ops: [
-      { label: "router", from: vec("x", ctx.hidden), to: `${E} expert scores` },
-      { label: "top-k", from: `${E} scores`, to: `${m?.topK ?? "?"} experts + weights` },
+      { label: "router", from: vec("x", ctx.hidden), to: rule?.scores ?? `${E} expert scores` },
+      rule?.pick ?? { label: "top-k", from: `${E} scores`, to: `${m?.topK ?? "?"} experts + weights` },
     ],
-    note: `Scores every expert, then keeps the top ${m?.topK ?? "few"} for this token. The router reads ${fmtBytes(w.bytes)}, small next to the experts it chooses between.`,
+    note: `${rule?.text ?? `Scores every expert, then keeps the top ${m?.topK ?? "few"} for this token.`} The router reads ${fmtBytes(w.bytes)}, small next to the experts it chooses between.`,
   });
 }
 
@@ -330,7 +332,8 @@ function expertsStep(ctx) {
       { label: "expert gate_proj, up_proj", from: vec("x", h), to: `gate, up [${d}] each, per expert` },
       { label: "expert down_proj", from: vec("a", d), to: vec("y", h) },
       { label: "combine", from: `${m?.topK ?? "k"} outputs [${h}]`, to: `${vec("x", h)}, weighted sum` },
-      ...(m?.shared ? [{ label: "shared expert", from: vec("x", h), to: `${vec("s", h)}, added to the sum` }] : []),
+      ...(m?.shared ? [{ label: "shared expert", from: vec("x", h), to: m.sharedGate ? vec("s", h) : `${vec("s", h)}, added to the sum` }] : []),
+      ...(m?.sharedGate ? [{ label: "shared_expert_gate", from: vec("x", h), to: "g [1], sigmoid(g) × s added to the sum" }] : []),
     ],
     note: `Reads ${kind} routed experts (${fmtBytes(routed.bytes)}) plus ${fmtBytes(shared.bytes)} for the shared expert. The layer holds ${fmtBytes(all.bytes)} of routed expert weights and this token touches ${percent(routed.params, all.params || 1)} of them.`,
   });

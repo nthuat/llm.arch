@@ -345,6 +345,7 @@ function expertGrid(T, moe, color, seed) {
         out.push(text(T, x + gw + 13, sy + shared / 2 + 4, "+", { size: FONT.sentence, fill: T.muted, anchor: "middle" }));
         out.push(rect(sx - 3, sy - 3, shared + 6, shared + 6, { stroke: tint(color, 0.9), sw: 1.2, rx: 4 }), rect(sx, sy, shared, shared, { fill: T.amber, rx: 2 }));
         out.push(text(T, sx + shared / 2, sy + shared + 15, "shared", { size: FONT.label, mono: true, fill: T.muted, anchor: "middle" }));
+        if (moe.sharedGate) out.push(text(T, sx + shared / 2, sy + shared + 29, "× σ(gate)", { size: FONT.label, mono: true, fill: T.muted, anchor: "middle" }));
       }
       return out.join("");
     },
@@ -383,7 +384,7 @@ function ffnPanel(arch, layer, T) {
   const width = moe.expertDim ?? (routed.find((x) => x.name === "gate_up_proj")?.out ?? 0) / 2;
   const glyphGroups = routed.length ? [{ title: `ONE ROUTED EXPERT · ×${moe.experts}`, items: routed.sort(byFfn(d.hidden)).map(glyph) }] : [];
   if (shared.length) glyphGroups.push({ title: `SHARED EXPERT · ×${moe.shared}`, items: shared.sort(byFfn(d.hidden)).map(glyph) });
-  const routerItem = router ? [{ ...router, name: "router" }] : [];
+  const routerItem = router ? [{ ...router, name: "router", role: moe.router?.short }] : [];
   const scale = scaleOf([...glyphGroups.flatMap((g) => g.items), ...routerItem], 72);
   const row = glyphGroups.length ? glyphRow(T, glyphGroups, { color, scale }) : null;
   const routerRow = router ? glyphRow(T, [{ items: routerItem }], { color, scale }) : null;
@@ -391,7 +392,7 @@ function ffnPanel(arch, layer, T) {
   const plural = (k, one, many) => (k === 1 ? one : many);
   const facts = (width) => [
     { key: "LIT", text: `{${moe.topK}} amber ${plural(moe.topK, "cell", "cells")}: the ${plural(moe.topK, "expert", "experts")} one example token picked. Every token picks its own ${moe.topK}.` },
-    ...(moe.shared ? [{ key: "SHARED", text: `The boxed cell is the shared expert: every token runs it, on top of its ${moe.topK}.` }] : []),
+    ...(moe.shared ? [{ key: "SHARED", text: `The boxed cell is the shared expert: every token runs it, on top of its ${moe.topK}${moe.sharedGate ? ", scaled by sigmoid(shared_expert_gate(x))" : ""}.` }] : []),
     ...(params ? [{ key: "PER TOKEN", text: `[${fmtParams(active)}] of the [${fmtParams(params)}] weights in this block run for one token.` }] : []),
   ].map((x) => fact(T, x, color, width));
   // The grid with the router glyph under it, the facts beside both, and the expert matrices in a row under them.
