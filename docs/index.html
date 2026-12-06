@@ -414,7 +414,7 @@ table.tensors td.num { text-align: right; white-space: nowrap; color: var(--bran
       </ol>
       <p class="load-why">Only the header of each safetensors file is read, a few KB. The weights are never downloaded.</p>
     </section>
-    <script>{ const m = new URLSearchParams(location.search).get("model"); if (m) document.getElementById("load-repo").textContent = m; }</script>
+    <script>{ const m = new URLSearchParams(location.search).get("model"); if (m) { document.getElementById("load-repo").textContent = m; document.getElementById("model-input").value = m; } }</script>
   </div>
   <main id="main" hidden>
     <section aria-label="Architecture diagram">
