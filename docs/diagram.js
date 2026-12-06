@@ -53,7 +53,8 @@ function header(T, arch, title) {
 }
 
 /** "56.82B parameters · 2.81B active per token", with the numbers marked for the mono face. */
-const paramsLine = (arch) => `[${fmtParams(totalParams(arch))}] parameters · {${fmtParams(arch.params.activeCore)}} active per token, excl. embeddings`;
+// The embedding bucket holds the output layer too (PARTS.head), so the active count leaves out both.
+const paramsLine = (arch) => `[${fmtParams(totalParams(arch))}] parameters · {${fmtParams(arch.params.activeCore)}} active per token, excl. embeddings and LM head`;
 
 function legendItems(T, arch) {
   const kinds = [...new Set(arch.layers.map((l) => l.attnType))];

@@ -64,7 +64,7 @@ function totalsLine(arch) {
   const { byPart, activeCore } = arch.params;
   const detail = Object.entries(byPart).filter(([, n]) => n).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${fmtParams(n)}`).join(" + ");
   const quant = arch.quant ? ` Weights are quantized (${arch.quant.method}, ${arch.quant.bits}-bit); packed tensors count their unpacked values.` : "";
-  return `Model: ${fmtParams(total)} params = ${detail}. Active per token (core only): ${fmtParams(activeCore)}.${quant}`;
+  return `Model: ${fmtParams(total)} params = ${detail}. Active per token (core only, without the embeddings and the LM head): ${fmtParams(activeCore)}.${quant}`;
 }
 
 const factLabel = (key) => key.replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`);

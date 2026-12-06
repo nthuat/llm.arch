@@ -75,6 +75,12 @@ describe("the figure", () => {
     assert.equal(cell("Qwen__Qwen3-0.6B"), "HEADS 16 q · 8 kv × 128");
   });
 
+  it("says its active count leaves out the LM head as well as the embeddings, in the figure and in step-through", () => {
+    const flat = (svg) => [...svg.matchAll(/<text[^>]*>(.*?)<\/text>/g)].map((m) => m[1].replace(/<[^>]+>/g, "")).find((s) => /parameters/.test(s));
+    assert.match(flat(renderSvg(archOf("Qwen__Qwen4-35B-A3B"), { layer: 3 })), /^56\.82B parameters · 2\.81B active per token, excl\. embeddings and LM head · /, "the 508.6M LM head is in the embedding bucket");
+    assert.equal(flat(columnParts(archOf("Qwen__Qwen3-0.6B")).heading), "596.0M parameters · 440.5M active per token, excl. embeddings and LM head");
+  });
+
   it("says in its header that the vision tower feeds the token path and the MTP head is off it", () => {
     const header = [...renderSvg(archOf("Qwen__Qwen4-35B-A3B"), { layer: 3 }).matchAll(/<text[^>]*>(.*?)<\/text>/g)].map((m) => m[1].replace(/<[^>]+>/g, "")).find((s) => /parameters/.test(s));
     assert.match(header, / · vision tower 446\.6M embeds the image tokens · off the token path: MTP head 858\.6M$/);
