@@ -68,6 +68,7 @@ python3 arch_svg.py poolside/Laguna-S-2.1 --title "Laguna S 2.1 (118B-A8B)"   # 
 - Only the `main` revision is read.
 - The start page cards read `config.json` alone, so they can name a layer more generally than the full page does, for example "full attention" where the full page, reading the tensors too, says "QSA". A repo without safetensors headers is drawn from its config too, without the weight matrices, and its feed-forward block is assumed to be gated (SwiGLU-style).
 - A mechanism the page does not detect, such as differential attention, shows up in the tensor tables but is not drawn.
+- Decoder layers are found by `layers.N.` in the tensor names. A checkpoint that names them `transformer.h.N.`, such as Falcon, has its layer tensors listed under "Other tensors", and its layers are drawn from the config alone. GPT-J's config gives its sizes as `n_embd` and `n_layer`, which the page does not read, so GPT-J is refused.
 
 ## License
 
