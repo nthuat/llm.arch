@@ -320,6 +320,10 @@ function layerTypesOf(cfg, n) {
 }
 
 const positiveInt = (v) => Number.isInteger(v) && v > 0;
+// How transformers applies sliding_window when a config has no layer_types. These pass it to every layer's attention:
+const SLIDING_EVERY_LAYER = new Set(["mistral", "mixtral", "starcoder2", "phi3"]);
+// These make every period-th layer full, the period read from sliding_window_pattern (Gemma 2 ignores the key):
+const SLIDING_PERIOD = { gemma2: 2, gemma3_text: 6, cohere2: 4 };
 
 /** Configs that encode the sliding/global mix as a rule instead of a layer_types list. */
 function globalLayerRule(cfg) {
@@ -330,7 +334,15 @@ function globalLayerRule(cfg) {
   if (interleaved && positiveInt(cfg.sliding_window_period)) { // Motif: layers at multiples of the period
     return (i) => i % cfg.sliding_window_period === 0;
   }
-  return () => true;
+  // A window at least as long as the context never slides (Phi-3.5 sets 262144 over 131072 positions).
+  const slides = positiveInt(cfg.sliding_window) && cfg.sliding_window < (cfg.max_position_embeddings ?? Infinity);
+  if (!slides) return () => true;
+  if (Object.hasOwn(SLIDING_PERIOD, cfg.model_type)) {
+    const keyed = cfg.model_type !== "gemma2" && positiveInt(cfg.sliding_window_pattern);
+    const period = keyed ? cfg.sliding_window_pattern : SLIDING_PERIOD[cfg.model_type];
+    return (i) => (i + 1) % period === 0;
+  }
+  return SLIDING_EVERY_LAYER.has(cfg.model_type) ? () => false : () => true;
 }
 
 function moeOf(cfg) {

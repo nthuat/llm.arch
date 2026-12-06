@@ -666,6 +666,93 @@
         },
         "activeCore": 3200
       }
+    },
+    {
+      "name": "a sliding window shorter than the context applies to every layer in the families that pass it to every layer (StarCoder2, Mistral, Mixtral, Phi-3)",
+      "config": {
+        "model_type": "starcoder2",
+        "num_hidden_layers": 3,
+        "sliding_window": 128,
+        "max_position_embeddings": 1024
+      },
+      "expect": {
+        "layerTypes": [
+          "sliding_attention",
+          "sliding_attention",
+          "sliding_attention"
+        ]
+      }
+    },
+    {
+      "name": "a sliding window at least as long as the context never slides (Phi-3.5)",
+      "config": {
+        "model_type": "phi3",
+        "num_hidden_layers": 2,
+        "sliding_window": 2048,
+        "max_position_embeddings": 1024
+      },
+      "expect": {
+        "layerTypes": [
+          "full_attention",
+          "full_attention"
+        ]
+      }
+    },
+    {
+      "name": "a Gemma 2 config saved without layer_types alternates sliding and full layers, as transformers fills it in",
+      "config": {
+        "model_type": "gemma2",
+        "num_hidden_layers": 4,
+        "sliding_window": 128,
+        "max_position_embeddings": 1024
+      },
+      "expect": {
+        "layerTypes": [
+          "sliding_attention",
+          "full_attention",
+          "sliding_attention",
+          "full_attention"
+        ]
+      }
+    },
+    {
+      "name": "a Gemma 3 config saved without layer_types makes every sliding_window_pattern-th layer full",
+      "config": {
+        "model_type": "gemma3_text",
+        "num_hidden_layers": 7,
+        "sliding_window": 128,
+        "sliding_window_pattern": 6,
+        "max_position_embeddings": 1024
+      },
+      "expect": {
+        "layerTypes": [
+          "sliding_attention",
+          "sliding_attention",
+          "sliding_attention",
+          "sliding_attention",
+          "sliding_attention",
+          "full_attention",
+          "sliding_attention"
+        ]
+      }
+    },
+    {
+      "name": "a Cohere2 config without layer_types or a pattern makes every 4th layer full, transformers' default",
+      "config": {
+        "model_type": "cohere2",
+        "num_hidden_layers": 5,
+        "sliding_window": 128,
+        "max_position_embeddings": 1024
+      },
+      "expect": {
+        "layerTypes": [
+          "sliding_attention",
+          "sliding_attention",
+          "sliding_attention",
+          "full_attention",
+          "sliding_attention"
+        ]
+      }
     }
   ]
 }

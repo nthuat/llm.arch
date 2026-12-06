@@ -118,6 +118,12 @@ def layer_types_of(cfg: dict) -> tuple[str, ...]:
     return tuple("full_attention" if is_full(i) else "sliding_attention" for i in range(n))
 
 
+# transformers áp sliding_window thế nào khi config không có layer_types. Các model này truyền nó cho attention của mọi layer:
+SLIDING_EVERY_LAYER = {"mistral", "mixtral", "starcoder2", "phi3"}
+# Các model này cho mỗi layer thứ period là full, period đọc từ sliding_window_pattern (Gemma 2 bỏ qua key này):
+SLIDING_PERIOD = {"gemma2": 2, "gemma3_text": 6, "cohere2": 4}
+
+
 def positive_int(v: object) -> bool:
     return type(v) is int and v > 0
 
@@ -131,6 +137,17 @@ def global_layer_rule(cfg: dict) -> Callable[[int], bool]:
     interleaved = cfg.get("use_sliding_window") and cfg.get("sliding_window_pattern") == "interleave"
     if interleaved and positive_int(p):  # Motif: layer ở bội số của period là global
         return lambda i: i % p == 0
+    # Window dài bằng context trở lên thì không trượt (Phi-3.5 ghi 262144 trên 131072 vị trí).
+    window, context = cfg.get("sliding_window"), cfg.get("max_position_embeddings")
+    if not (positive_int(window) and (type(context) is not int or window < context)):
+        return lambda i: True
+    kind = cfg.get("model_type")
+    if kind in SLIDING_PERIOD:
+        keyed = kind != "gemma2" and positive_int(cfg.get("sliding_window_pattern"))
+        period = cfg["sliding_window_pattern"] if keyed else SLIDING_PERIOD[kind]
+        return lambda i: (i + 1) % period == 0
+    if kind in SLIDING_EVERY_LAYER:
+        return lambda i: False
     return lambda i: True
 
 

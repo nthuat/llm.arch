@@ -21,6 +21,12 @@ describe("names", () => {
     assert.deepEqual(kindLegend(plain), [{ type: "full_attention", name: "full attention", count: 28 }]);
   });
 
+  it("names StarCoder2's layers sliding-window attention, since its window applies to every layer", () => {
+    const starcoder = archOf("bigcode__starcoder2-3b");
+    assert.deepEqual(kindLegend(starcoder), [{ type: "sliding_attention", name: "sliding attention", count: 30 }]);
+    assert.equal(glossOf(starcoder, 0).attn, "reads only the last 4,096 tokens");
+  });
+
   it("titles the attention box by the kind and gives a run block a short name", () => {
     assert.deepEqual(attnNames(qwen4, "full_attention"), { long: "Qwen Sparse Attention", short: "QSA" });
     assert.deepEqual(attnNames(qwen4, "linear_attention"), { long: "Gated DeltaNet", short: "Gated DeltaNet" });
