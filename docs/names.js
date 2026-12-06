@@ -51,7 +51,8 @@ export function attnTag(arch, type) {
   return coveringMechanism(arch, type, "sparse_attention")?.short ?? arch.attn;
 }
 
-const sparseGloss = (m) => (!m ? null : m.facts.blockSize > 1 ? "reads only its best blocks" : "reads only its best tokens");
+// QSA's query also reads the unfinished block's tokens, the newest ones, outside its budget of complete blocks.
+const sparseGloss = (m) => (!m ? null : m.facts.blockSize > 1 ? "reads top blocks + newest tokens" : "reads only its best tokens");
 
 /** A short plain sentence for the inside of a box, below its sub-label: at most 32 characters, so it fits the box at the sentence size. */
 export function glossOf(arch, layerIndex) {

@@ -73,10 +73,13 @@ function positionField({ pos, max, onPos }) {
 }
 
 function totalsCard({ totals, pos, arch }) {
-  const hasIndexer = arch.layers.some((l) => l.tensors.attn.some((g) => /indexer/.test(g.pattern)));
+  // QSA's indexer is stepped through, its keys included; another indexer is not.
+  const qsa = arch.mechanisms.some((m) => m.id === "sparse_attention" && m.short === "QSA");
+  const hasIndexer = !qsa && arch.layers.some((l) => l.tensors.attn.some((g) => /indexer/.test(g.pattern)));
   const notes = [
     arch.loops > 1 ? `Layers run ${arch.loops} times (looped model), so each layer counts ${arch.loops} times here.` : null,
     hasIndexer ? "KV figures leave out the sparse-attention indexer's own keys, which this tool does not model." : null,
+    totals.kvApprox ? "KV includes the indexer's block keys, one per block of tokens, as an average per token." : null,
     totals.approx ? "≈ includes estimated blocks." : null,
   ];
   const mark = totals.approx;
@@ -85,8 +88,8 @@ function totalsCard({ totals, pos, arch }) {
     h("dl", { class: "metrics" },
       metric("FLOPs", fmtFlops(totals.flopsPerToken), mark),
       metric("Bytes read", fmtBytes(totals.bytesPerToken), mark),
-      metric("KV per token", fmtBytes(totals.kvPerToken), false),
-      metric(`KV at position ${fmtInt(pos)}`, fmtBytes(totals.kvAtPosition), false)),
+      metric("KV per token", fmtBytes(totals.kvPerToken), totals.kvApprox),
+      metric(`KV at position ${fmtInt(pos)}`, fmtBytes(totals.kvAtPosition), totals.kvApprox)),
     ...notes.map((n) => (n ? h("p", { class: "sub" }, n) : null)));
 }
 

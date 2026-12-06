@@ -149,7 +149,7 @@ describe("the gated residual's streams, as Qwen4MoeTextModel.forward and Qwen4Mo
     assert.match(byId(steps, "embed").note, /The vector is then copied into each of the 4 residual streams\.$/);
   });
   it("mixes the streams into the sub-block's input before each sub-block, with the GatedResidual's own weights, and makes the scales for the add", () => {
-    assert.deepEqual(ids(steps), ["embed", "gr_mix1", "qkv", "rope", "kv_write", "attend", "o_proj", "residual1", "gr_mix2", "router", "experts", "residual2", "read_out", "lm_head"]);
+    assert.deepEqual(ids(steps), ["embed", "gr_mix1", "indexer", "qkv", "rope", "kv_write", "attend", "o_proj", "residual1", "gr_mix2", "router", "experts", "residual2", "read_out", "lm_head"]);
     for (const [id, into] of [["gr_mix1", "attention"], ["gr_mix2", "the feed-forward block"]]) {
       const step = byId(steps, id);
       assert.deepEqual(step.ops.map(line), [...mix, "inject scales: x_norm [8192] → s [4] = 2·sigmoid(block_inject(x_norm) / 4)"], id);
@@ -300,6 +300,58 @@ describe("rotary embeddings", () => {
     const rope = byId(journey(dense({ ...BASE, rope_parameters: { partial_rotary_factor: 0.5 } }), 0), "rope");
     assert.match(rope.note, /8 of 16/);
     assert.equal(rope.flops, 3 * (4 + 2) * 8);
+  });
+});
+
+describe("a QSA layer, as Qwen4MoeTextAttention.forward, Qwen4MoeTextQSAIndexer.forward and select_compression_indices run it", () => {
+  const qwen4 = { arch: archOf("Qwen__Qwen4-35B-A3B"), config: sourceOf("Qwen__Qwen4-35B-A3B").config };
+  const line = (o) => `${o.label}: ${o.from} → ${o.to}`;
+  const at = (position) => journey(qwen4, 3, position);
+  it("steps through the indexer before the projections, with its own weights, scores and cache", () => {
+    const indexer = byId(at(4096), "indexer");
+    assert.deepEqual(indexer.ops.map(line), [
+      "index_qk_proj: x [2048] → q [4 × 128], k [128]",
+      "q_layernorm, RoPE: q [4 × 128] → RMS-normalised, rotated by position 4,096",
+      "block keys: k [128], held until its block of 4 is full → mean, k_layernorm, RoPE at the block's start, cached",
+      "score blocks: q · K [1,024 × 128] → 1,024 scores = ReLU, sum over 4 heads, / √128",
+      "pick: 1,024 block scores → top 512 blocks + 0 newest tokens = 2,048 keys",
+    ]);
+    const own = 640 * 2048 + 2 * 128; // index_qk_proj, q_layernorm, k_layernorm
+    assert.equal(indexer.bytesRead, 2 * own + 1024 * 128 * 2, "its weights and the cached block keys");
+    assert.equal(indexer.flops, 2 * own + 2 * 4 * 128 * 1024);
+    assert.equal(indexer.kvBytes, 64, "one 128-wide bf16 key per 4 tokens");
+    assert.ok(indexer.approx);
+    assert.match(indexer.note, /^The attention code calls the indexer after it writes k and v to the cache, but the indexer reads only the layer input and its own cache, so it is shown first\./);
+    assert.deepEqual(ids(at(4096)).slice(2, 5), ["indexer", "qkv", "rope"]);
+  });
+  it("leaves the indexer's weights and the QK-Norm weights out of the projections, and runs QK-Norm before RoPE", () => {
+    const qkv = byId(at(4096), "qkv");
+    assert.equal(qkv.bytesRead, 2 * 2048 * (8192 + 512 + 512));
+    assert.deepEqual(qkv.ops.map((o) => o.label), ["q_proj", "k_proj", "v_proj"]);
+    const rope = byId(at(4096), "rope");
+    assert.equal(rope.title, "QK-Norm and rotary position embedding");
+    assert.deepEqual(rope.ops.map(line), ["q_norm, k_norm: q [16 × 256], k [2 × 256] → same shapes, RMS-normalised per head", "rope: q [16 × 64], k [2 × 64] → same shapes, rotated by position 4,096"]);
+    assert.equal(rope.bytesRead, 2 * 2 * 256);
+    const qwen3 = { arch: archOf("Qwen__Qwen3-0.6B"), config: sourceOf("Qwen__Qwen3-0.6B").config };
+    assert.deepEqual(byId(journey(qwen3, 0), "rope").ops.map((o) => o.label), ["q_norm, k_norm", "rope"], "Qwen3Attention: q_norm, k_norm, then RoPE");
+    const qwen25 = { arch: archOf("Qwen__Qwen2.5-0.5B-Instruct"), config: sourceOf("Qwen__Qwen2.5-0.5B-Instruct").config };
+    assert.equal(byId(journey(qwen25, 0), "rope").title, "Rotary position embedding");
+  });
+  it("masks every key the indexer did not pick, and says the counted scan is the dense one", () => {
+    const attend = (position) => byId(at(position), "attend");
+    assert.deepEqual(attend(4096).ops.map((o) => o.label), ["scores", "indexer mask", "softmax, weighted sum"]);
+    assert.equal(attend(4096).ops[1].to, "2,048 kept, the rest set to −∞");
+    assert.equal(attend(4099).ops[1].to, "2,051 kept, the rest set to −∞", "top 512 blocks and the 3 tokens of the unfinished block");
+    assert.equal(attend(10).ops[1].to, "10 kept, the rest set to −∞", "below the budget every key is kept");
+    assert.equal(attend(4096).flops, 4 * 16 * 256 * 4096);
+    assert.match(attend(4096).note, /scores all 4,096 keys and then masks them: 8 MiB read from the cache and no weights\. A kernel that reads only the kept keys would do 50% of this\.$/);
+  });
+  it("counts the indexer's block keys in the cache and marks the KV figures as averages", () => {
+    const totals = modelTotals(qwen4.arch, qwen4.config, { position: 4096 });
+    assert.equal(totals.kvPerToken, 10 * (2 * 2 * 256 * 2 + 64));
+    assert.equal(totals.kvApprox, true);
+    assert.equal(modelTotals(archOf("Qwen__Qwen3-0.6B"), sourceOf("Qwen__Qwen3-0.6B").config).kvApprox, false);
+    assert.doesNotMatch(byId(at(4096), "kv_write").note, /does not model/);
   });
 });
 

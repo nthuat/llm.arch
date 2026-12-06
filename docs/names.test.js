@@ -72,6 +72,7 @@ describe("names", () => {
   it("glosses each box in plain words that fit inside it", () => {
     assert.equal(glossOf(qwen4, 0).attn, "reads a fixed-size running state");
     assert.equal(glossOf(qwen4, 3).ffn, "each token gets 8 experts");
+    assert.equal(glossOf(qwen4, 3).attn, "reads top blocks + newest tokens", "the unfinished block's tokens are read outside the budget");
     assert.equal(glossOf(plain, 0).ffn, "works on each token on its own");
     assert.equal(glossOf(archOf("openai__gpt-oss-20b"), 0).attn, "reads only the last 128 tokens");
     assert.equal(glossOf(archOf("deepseek-ai__DeepSeek-V3"), 3).attn, "reads a compressed cache");

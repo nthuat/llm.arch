@@ -145,6 +145,19 @@ describe("step-through picture of a Gated DeltaNet layer (Qwen4 layer 0, Qwen3-N
   });
 });
 
+describe("step-through picture of a QSA layer (Qwen4 layer 3)", () => {
+  const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
+  const journey = stepsFor(qwen4, sourceOf("Qwen__Qwen4-35B-A3B").config, 3, { position: 4096 });
+  const draw = (id) => renderStepSvg(qwen4, { layer: 3, steps: journey, idx: journey.findIndex((s) => s.id === id), pos: 4096, compact: true });
+  it("writes the indexer's operations as their own chain", () => {
+    for (const op of journey.find((s) => s.id === "indexer").ops) assert.ok(draw("indexer").includes(`>${op.label}<`), op.label);
+  });
+  it("names QK-Norm on the rotation dials and the keys the mask keeps beside the scores", () => {
+    assert.ok(draw("rope").includes(">q_norm, RoPE<") && draw("rope").includes(">k_norm, RoPE<"));
+    assert.ok(draw("attend").includes(">2,048 kept<"));
+  });
+});
+
 describe("feed-forward step", () => {
   const ffnPicture = (id) => {
     const arch = archOf(id);

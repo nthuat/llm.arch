@@ -166,8 +166,8 @@ function projections(step, state, direct) {
   return { xs, body: parts.join("") };
 }
 
-function dial(x, state, shape) {
-  return ring(x, 390, 13, state, "↻", 16) + label(x + 18, 387, "RoPE", state, { color: tone(state).ink }) + label(x + 18, 399, shape, state, { max: 15 });
+function dial(x, state, shape, name = "RoPE") {
+  return ring(x, 390, 13, state, "↻", 16) + label(x + 18, 387, name, state, { color: tone(state).ink }) + label(x + 18, 399, shape, state, { max: 15 });
 }
 
 function cache(scene, layerIndex) {
@@ -194,7 +194,10 @@ function cache(scene, layerIndex) {
 
 function scan(scene, qFrom) {
   const state = scene.state("attend");
-  const [scores, sum] = scene.step("attend").ops;
+  const { ops } = scene.step("attend");
+  const [scores, sum] = [ops[0], ops.at(-1)];
+  // A sparse layer masks the keys its indexer did not pick, between the scores and the softmax.
+  const mask = ops.length > 2 ? ops[1] : null;
   const color = state === "active" ? T.hot : HUE;
   const drawn = state === "pending" ? "" : bars(CACHE.x + 2, 300, SCORE_HEIGHTS, color) + bars(CACHE.newX + 2, 300, [NEW_SCORE], color);
   return [
@@ -202,6 +205,7 @@ function scan(scene, qFrom) {
     label(66, 244, scores?.from.split(" · ")[0], state, { max: 14 }),
     drawn,
     ...wrap(scores?.to ?? "", 12).slice(0, 2).map((line, i) => label(142, 276 + i * 11, line, state, { anchor: "end" })),
+    mask ? label(142, 298, mask.to.split(", ")[0], state, { anchor: "end", max: 12 }) : "",
     wire("M267,254 V236", state),
     sbox(267, 222, 172, 26, "softmax(q·Kᵀ) → Σ·V", state),
     label(273, 200, sum?.to, state, { max: 20 }),
@@ -246,10 +250,14 @@ function attnScene(scene, { layerIndex, pos }) {
     const rope = scene.state("rope");
     const write = scene.state("kv_write");
     if (!direct) parts.push(wire(`M${Math.min(qx, f1(xs[0]))},414 H${Math.max(kx, f1(xs.at(-1)))}`, scene.state(proj.id), { arrow: false }));
-    const [qShape, kShape] = scene.step("rope")?.ops[0]?.from.split(", ") ?? [];
+    const ropeOps = scene.step("rope")?.ops ?? [];
+    const [qShape, kShape] = ropeOps.at(-1)?.from.split(", ") ?? [];
+    // QK-Norm runs in the same step, just before the rotation.
+    const normed = ropeOps.length > 1;
     if (rope) {
       parts.push(
-        wire(`M${qx},${top} V404`, rope), wire(`M${kx},${top} V404`, rope), dial(qx, rope, qShape), dial(kx, rope, kShape),
+        wire(`M${qx},${top} V404`, rope), wire(`M${kx},${top} V404`, rope),
+        dial(qx, rope, qShape, normed ? "q_norm, RoPE" : "RoPE"), dial(kx, rope, kShape, normed ? "k_norm, RoPE" : "RoPE"),
         label(direct ? 392 : 208, 387, "rotated by", rope, { anchor: direct ? "end" : "middle", color: T.faint }),
         label(direct ? 392 : 208, 399, `position ${fmtInt(pos)}`, rope, { anchor: direct ? "end" : "middle" }),
       );

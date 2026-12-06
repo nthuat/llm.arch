@@ -294,7 +294,10 @@ function attentionPanel(arch, layer, T) {
     if (!state && mine) {
       const own = mla ? `[${n(mine)}] values per token: ${f.kvLoraRank} latent + ${f.qkRopeHeadDim} RoPE key` : `[${n(mine)}] values per token: k and v, ${d.kvHeads} heads × ${d.headDim}`;
       const full = mla ? `[${n(ref)}] with k and v per head (${Math.round(ref / mine)}×\u00a0more)` : `[${n(ref)}] with one per query head (${ref / mine}×\u00a0more)`;
-      left.push(gap(8), cacheBars(T, color, width, [{ n: mine, text: own }, ...(ref > mine ? [{ n: ref, text: full, ghost: true }] : [])]));
+      // QSA's indexer caches its own key, one per block of tokens (cache.update_compressed_states).
+      const blockKeys = mech("sparse_attention")?.short === "QSA" && sparse.indexerHeadDim && sparse.blockSize ? sparse.indexerHeadDim / sparse.blockSize : null;
+      const indexer = blockKeys ? [{ n: blockKeys, text: `+[${n(blockKeys)}] for the indexer: one ${n(sparse.indexerHeadDim)}-wide key per block of ${n(sparse.blockSize)}` }] : [];
+      left.push(gap(8), cacheBars(T, color, width, [{ n: mine, text: own }, ...indexer, ...(ref > mine ? [{ n: ref, text: full, ghost: true }] : [])]));
     }
     return left;
   };

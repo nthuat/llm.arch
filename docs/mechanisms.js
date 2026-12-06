@@ -291,7 +291,7 @@ function qsaExplain(f) {
   const u = (x) => x ?? "?";
   return `Each of these attention layers has a small indexer that picks the keys each query may attend to. index_qk_proj gives each token ${u(f.indexerHeads)} query heads and ${u(f.indexerKvHeads)} key of ${u(f.indexerHeadDim)} dims. `
     + "The query heads are RMS-normalised and rotated (RoPE) at the token's position. "
-    + `Keys are taken in groups of ${u(f.blockSize)} tokens: each group's keys are averaged, then RMS-normalised and rotated at the group's first position. `
+    + `The indexer's own keys, not attention's, are taken in groups of ${u(f.blockSize)} tokens: each group's keys are averaged, then RMS-normalised and rotated at the group's first position. `
     + `A group's score is ReLU(q·k) summed over the ${u(f.indexerHeads)} query heads, divided by √${u(f.indexerHeadDim)}. `
     + `Only complete groups compete: the top ${u(f.budgetBlocks)} (${u(f.tokenBudget)} tokens) are kept. `
     + `The tokens of the unfinished group, at most ${f.blockSize ? f.blockSize - 1 : "?"}, are added outside the budget. Attention then reads the selected tokens only.`;

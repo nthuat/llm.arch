@@ -189,8 +189,65 @@ function grInjectStep(id, part, add) {
 
 // ---------- attention steps ----------
 
+const INDEXER_RE = /(^|\.)indexer\./;
+const QK_NORM_RE = /(^|\.)(q|k)_(norm|layernorm)\.weight$/;
+
+/** QK-Norm on every head, which the reference code of each family that has it runs right after the projections and before RoPE. */
+const qkNormOf = (ctx) => {
+  const m = mechanismAt(ctx.arch, ctx.layer.index, "qk_norm");
+  return m?.facts.scope === "per head" ? m : null;
+};
+
+/** Qwen Sparse Attention's indexer at this layer, when the checkpoint has its tensors. */
+const qsaOf = (ctx) => {
+  const m = mechanismAt(ctx.arch, ctx.layer.index, "sparse_attention");
+  return m?.short === "QSA" && ctx.tl.attn.some((g) => INDEXER_RE.test(g.pattern)) ? m : null;
+};
+
+/** Keys a QSA query keeps among `len` (select_compression_indices): its top complete blocks within the budget, plus the unfinished block's tokens. */
+function qsaKept({ budgetBlocks, blockSize }, len) {
+  const blocks = Math.floor(len / blockSize);
+  const top = Math.min(budgetBlocks, blocks);
+  return { blocks, top, tail: len % blockSize, kept: top * blockSize + (len % blockSize) };
+}
+
+/**
+ * Qwen4MoeTextQSAIndexer.forward. The attention calls it after cache.update, but it reads only the layer input and its own cache, so it
+ * is shown first, where it does not split the attention circuit. Its block keys go to the cache once a block of indexer_compress_ratio
+ * tokens is full, so the cache grows by one key per block: an average per token.
+ */
+function indexerStep(ctx) {
+  const qsa = qsaOf(ctx);
+  if (!qsa) return null;
+  const f = qsa.facts;
+  const u = (x) => x ?? "?";
+  const { hidden: h, len: n, t } = ctx;
+  const w = weights(match(ctx.tl.attn, INDEXER_RE));
+  const hd = f.indexerHeadDim;
+  const B = f.blockSize;
+  const { blocks, top, tail, kept } = f.budgetBlocks && B ? qsaKept(f, n) : {};
+  const keys = hd && blocks !== undefined ? blocks * hd * KV_BYTES : 0;
+  const perToken = hd && B ? (hd * KV_BYTES) / B : 0;
+  return step({
+    id: "indexer", part: "attn", title: "QSA indexer picks the keys", approx: true,
+    flops: 2 * w.params + (hd && blocks !== undefined ? 2 * u(f.indexerHeads) * hd * blocks : 0), bytesRead: w.bytes + keys, kvBytes: perToken,
+    ops: [
+      { label: "index_qk_proj", from: vec("x", h), to: `q [${u(f.indexerHeads)} × ${u(hd)}], k [${u(hd)}]` },
+      { label: "q_layernorm, RoPE", from: `q [${u(f.indexerHeads)} × ${u(hd)}]`, to: `RMS-normalised, rotated by position ${fmtInt(t)}` },
+      { label: "block keys", from: `k [${u(hd)}], held until its block of ${u(B)} is full`, to: "mean, k_layernorm, RoPE at the block's start, cached" },
+      { label: "score blocks", from: `q · K [${blocks === undefined ? "?" : fmtInt(blocks)} × ${u(hd)}]`, to: `${blocks === undefined ? "?" : fmtInt(blocks)} scores = ReLU, sum over ${u(f.indexerHeads)} heads, / √${u(hd)}` },
+      { label: "pick", from: `${blocks === undefined ? "?" : fmtInt(blocks)} block scores`, to: `top ${top ?? "?"} blocks + ${tail ?? "?"} newest tokens = ${kept === undefined ? "?" : fmtInt(kept)} keys` },
+    ],
+    note: `The attention code calls the indexer after it writes k and v to the cache, but the indexer reads only the layer input and its own cache, so it is shown first. `
+      + `It reads ${fmtBytes(w.bytes)} of weights and the ${blocks === undefined ? "?" : fmtInt(blocks)} cached block keys (${fmtBytes(keys)}). `
+      + `Its cache grows by one ${u(hd)}-wide key per ${u(B)} tokens, ${fmtBytes(perToken)} per token on average. FLOPs are an estimate.`,
+  });
+}
+
 function qkvStep(ctx) {
-  const { hidden: h, headDim: d, qHeads, kvHeads, gated, attnIn } = ctx;
+  const { hidden: h, headDim: d, qHeads, kvHeads, gated } = ctx;
+  // The indexer's projection and the QK-Norm weights belong to their own steps.
+  const attnIn = ctx.attnIn.filter((g) => !INDEXER_RE.test(g.pattern) && !(qkNormOf(ctx) && QK_NORM_RE.test(g.pattern)));
   const w = weights(attnIn, h * (qHeads + 2 * kvHeads) * d);
   const q = gated ? `q [${qHeads * d}] + gate [${qHeads * d}] = ${headsOf(qHeads, d)} each` : `q [${qHeads * d}] = ${headsOf(qHeads, d)}`;
   const ops = [
@@ -282,18 +339,25 @@ function stateStep(ctx) {
 function ropeStep(ctx) {
   if (ctx.arch.pos === "NoPE") return null;
   const { q, k, dim } = ctx.rope;
-  const partial = ctx.arch.pos === "Partial RoPE" && ctx.flow === "softmax" ? ` Only ${dim} of ${ctx.headDim} dimensions per head rotate (partial RoPE).` : "";
+  const d = ctx.headDim;
+  const partial = ctx.arch.pos === "Partial RoPE" && ctx.flow === "softmax" ? ` Only ${dim} of ${d} dimensions per head rotate (partial RoPE).` : "";
+  const qkNorm = ctx.flow === "softmax" ? qkNormOf(ctx) : null;
+  const w = qkNorm ? weights(match(ctx.attnIn, QK_NORM_RE).filter((g) => !INDEXER_RE.test(g.pattern))) : { params: 0, bytes: 0 };
+  const norm = qkNorm ? [{ label: "q_norm, k_norm", from: `q [${q} × ${d}], k [${k} × ${d}]`, to: "same shapes, RMS-normalised per head" }] : [];
   return step({
-    id: "rope", part: "attn", title: "Rotary position embedding", flops: 3 * (q + k) * dim,
-    ops: [{ label: "rope", from: `q [${q} × ${dim}], k [${k} × ${dim}]`, to: `same shapes, rotated by position ${fmtInt(ctx.t)}` }],
-    note: `Rotates pairs of query and key values by angles that depend on the token position. No weights are read.${partial}`,
+    id: "rope", part: "attn", title: qkNorm ? "QK-Norm and rotary position embedding" : "Rotary position embedding", flops: 3 * (q + k) * dim + (qkNorm ? 4 * (q + k) * d : 0), bytesRead: w.bytes,
+    ops: [...norm, { label: "rope", from: `q [${q} × ${dim}], k [${k} × ${dim}]`, to: `same shapes, rotated by position ${fmtInt(ctx.t)}` }],
+    note: qkNorm
+      ? `RMS-normalises every query and key head with q_norm and k_norm (${fmtBytes(w.bytes)} of weights), then rotates pairs of their values by angles that depend on the token position.${partial}`
+      : `Rotates pairs of query and key values by angles that depend on the token position. No weights are read.${partial}`,
   });
 }
 
 function kvWriteStep(ctx) {
   const per = ctx.kvPerToken;
   const evicted = ctx.window ? ` Entries older than the ${fmtInt(ctx.window)}-token window are evicted, so this layer's cache stops growing at ${fmtBytes(per * ctx.window)}.` : "";
-  const indexer = ctx.tl.attn.some((g) => /indexer/.test(g.pattern)) ? " This layer also has a sparse-attention indexer with its own keys, which this tool does not model." : "";
+  const indexer = qsaOf(ctx) ? " The indexer's own block keys are counted in its step."
+    : ctx.tl.attn.some((g) => /indexer/.test(g.pattern)) ? " This layer also has a sparse-attention indexer with its own keys, which this tool does not model." : "";
   return step({
     id: "kv_write", part: "attn", title: "Append to the KV cache", kvBytes: per,
     ops: [{ label: "append", from: ctx.kvShape, to: `cache += ${fmtBytes(per)}` }],
@@ -305,12 +369,24 @@ function attendStep(ctx) {
   const { qHeads, kvHeads, headDim: d, len, t } = ctx;
   const read = 2 * kvHeads * d * len * KV_BYTES;
   const capped = len < t ? ` The window caps the scan at ${fmtInt(len)} of ${fmtInt(t)} positions.` : "";
+  const scores = { label: "scores", from: `q [${qHeads} × ${d}] · K [${len} × ${kvHeads} × ${d}]`, to: `${qHeads} × ${len} scores` };
+  const sum = { label: "softmax, weighted sum", from: `scores × V [${len} × ${kvHeads} × ${d}]`, to: vec("o", qHeads * d) };
+  const qsa = qsaOf(ctx);
+  const f = qsa?.facts;
+  if (f?.budgetBlocks && f.blockSize) {
+    // build_attention_mask_from_topk masks every key the indexer did not pick; the eager and SDPA paths still score all of them.
+    const { top, tail, kept } = qsaKept(f, len);
+    return step({
+      id: "attend", part: "attn", title: "Attention over the indexer's keys", flops: 4 * qHeads * d * len, bytesRead: read,
+      ops: [scores, { label: "indexer mask", from: `${qHeads} × ${len} scores`, to: `${fmtInt(kept)} kept, the rest set to −∞` }, sum],
+      note: `At position ${fmtInt(t)} each query keeps ${fmtInt(kept)} of the ${fmtInt(len)} cached keys: the indexer's top ${top} blocks of ${f.blockSize} and the ${tail} newest tokens of the unfinished block. `
+        + `The others are masked to −∞ before the softmax. The counts are for the transformers attention, which scores all ${fmtInt(len)} keys and then masks them: ${fmtBytes(read)} read from the cache and no weights. `
+        + `A kernel that reads only the kept keys would do ${percent(kept, len)} of this.`,
+    });
+  }
   return step({
     id: "attend", part: "attn", title: "Attention over the KV cache", flops: 4 * qHeads * d * len, bytesRead: read,
-    ops: [
-      { label: "scores", from: `q [${qHeads} × ${d}] · K [${len} × ${kvHeads} × ${d}]`, to: `${qHeads} × ${len} scores` },
-      { label: "softmax, weighted sum", from: `scores × V [${len} × ${kvHeads} × ${d}]`, to: vec("o", qHeads * d) },
-    ],
+    ops: [scores, sum],
     note: `At position ${fmtInt(t)} each of ${qHeads} query heads scans ${fmtInt(len)} cached keys and values, ${fmtBytes(read)} read from the cache and no weights. This cost grows with position.${capped}`,
   });
 }
@@ -465,7 +541,7 @@ function ngramStep(ctx) {
 const hcOf = (ctx) => match(ctx.tl.other, HC_RE);
 
 export const ATTN_FLOWS = {
-  softmax: [qkvStep, ropeStep, kvWriteStep, attendStep, outProjStep],
+  softmax: [indexerStep, qkvStep, ropeStep, kvWriteStep, attendStep, outProjStep],
   linear: [linearProjStep, stateStep, outProjStep],
   mla: [mlaProjStep, ropeStep, kvWriteStep, attendMlaStep, outProjStep],
 };
@@ -576,5 +652,7 @@ export function modelTotals(arch, config, { position = DEFAULT_POSITION } = {}) 
     kvPerToken: arch.loops * layers.reduce((s, l) => s + l.kv, 0),
     kvAtPosition: arch.loops * layers.reduce((s, l) => s + l.atPosition, 0),
     approx: [...edge, ...layers.flatMap((l) => l.steps)].some((s) => s.approx),
+    // A cache that grows by one key per block of tokens (QSA's indexer) is an average per token.
+    kvApprox: layers.some((l) => l.steps.some((s) => s.kvBytes && s.approx)),
   };
 }
