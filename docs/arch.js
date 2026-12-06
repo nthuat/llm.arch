@@ -102,6 +102,23 @@ function ffnExplain(arch, layer) {
   return m ? `This layer is dense: every token uses the whole block instead of being routed to experts. ${base}` : base;
 }
 
+const listed = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : String(xs[0]));
+
+/** The vision tower's path as the figure's box writes it, such as "patch 16 → 27 blocks → merge 2×2". */
+export const visionPath = (v) => `patch ${v.patch ?? "?"} → ${v.depth ?? "?"} blocks${v.merge ? ` → merge ${v.merge}×${v.merge}` : ""}`;
+
+/** The vision tower's output is written over the image placeholder tokens' embeddings: masked_scatter in Qwen4MoeModel, Qwen3VLModel and Qwen2_5_VLModel.forward. */
+function visionExplain(arch) {
+  const v = arch.vision;
+  const u = (x) => x ?? "?";
+  const merge = v.merge ? ` and merges each ${v.merge}×${v.merge} group of patches into one ${v.out ? `${fmtInt(v.out)}-wide ` : ""}vector` : "";
+  const deep = v.deepstack.length
+    ? ` Features after vision blocks ${listed(v.deepstack)} are also added to the image tokens' hidden states after decoder layers ${listed(v.deepstack.map((_, i) => i))}.`
+    : "";
+  return `A vision encoder, run only when the input has images. It cuts each image into ${u(v.patch)}×${u(v.patch)}-pixel patches, runs them through ${u(v.depth)} blocks${merge}. `
+    + `Its output vectors take the place of the embeddings of the image placeholder tokens, before layer 0, so the decoder reads them like any other token.${deep}`;
+}
+
 const normExplain = (arch, where) =>
   `${normKind(arch)} rescales each token's ${fmtInt(arch.dims.hidden)}-dimensional vector to a stable magnitude ${where}, with one learned weight per hidden unit.`;
 
@@ -114,7 +131,7 @@ export const PARTS = {
   vision: {
     label: () => "Vision tower", scope: "global", side: true, bucket: "vision",
     match: /(^|\.)(visual|vision_tower|vision_model)\./, configKeys: /vision|image|patch|visual|video/,
-    explain: () => "A vision encoder turns images into embeddings that are fed to the language model as extra tokens. It does not run for text-only input.",
+    explain: visionExplain,
   },
   // The n-gram embedding's matrices, gate norms and conv, in the layer that holds it. Placed before `attn` so ple.conv1d does not fall into attention.
   // Its tables are global and stay in the embedding bucket, where the `embed` part matches them first.
@@ -378,6 +395,26 @@ function moeOf(cfg) {
   return { experts, topK, shared, expertDim: cfg.moe_intermediate_size ?? null };
 }
 
+/**
+ * The vision tower's path, from vision_config, with the tensors where it is silent: the patch size, the block count, the patch merge
+ * (spatial_merge_size, Qwen's merger), the width of its output and the vision blocks deepstack also feeds into the decoder. Null with no tower.
+ */
+function visionOf(source) {
+  const vc = source.rawConfig.vision_config ?? {};
+  const names = [...source.tensors.keys()].filter((name) => PARTS.vision.match.test(name));
+  if (!names.length && !source.rawConfig.vision_config) return null;
+  const blocks = new Set(names.map((name) => name.match(/(?:blocks|layers)\.(\d+)\./)?.[1]).filter(Boolean));
+  const patchEmbed = names.find((name) => /patch_embed(ding)?\.(proj\.)?weight$/.test(name));
+  const deepstack = Array.isArray(vc.deepstack_visual_indexes) ? vc.deepstack_visual_indexes : [];
+  return {
+    patch: firstInt(vc, ["patch_size", "spatial_patch_size"]) ?? (patchEmbed ? source.tensors.get(patchEmbed).shape.at(-1) : null),
+    depth: firstInt(vc, ["depth", "num_hidden_layers"]) ?? (blocks.size || null),
+    merge: firstInt(vc, ["spatial_merge_size"]),
+    out: firstInt(vc, ["out_hidden_size"]),
+    deepstack,
+  };
+}
+
 function denseFirstOf(cfg) {
   if (Array.isArray(cfg.mlp_layer_types)) return cfg.mlp_layer_types.filter((t) => t === "dense").length;
   if (Array.isArray(cfg.mlp_only_layers)) return cfg.mlp_only_layers.length;
@@ -510,6 +547,7 @@ export function buildArch(source) {
     attn: attnKindOf(cfg, dims),
     pos: posOf(cfg),
     moe,
+    vision: visionOf(source),
     quant,
     tiedEmbeddings: tieFlag || (scan.globals.head.length === 0 && scan.byPart.embedding > 0),
     slidingWindow: cfg.use_sliding_window === false ? null : cfg.sliding_window ?? cfg.local_attention_window ?? null,

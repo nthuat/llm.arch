@@ -63,6 +63,22 @@ describe("the stack", () => {
     assert.ok(STACK_W <= 410);
   });
 
+  it("draws the vision tower beside the token embedding, with a dashed arrow into it and its path from the config", () => {
+    for (const glosses of [true, false]) {
+      const { svg, geometry: g } = stackOf(qwen4, 3, T, { glosses });
+      const [ex, ey, ew] = g.blocks.embed;
+      const [vx, vy, vw, vh] = g.blocks.vision;
+      assert.equal(vy, ey, "level with the embedding");
+      assert.ok(vx - vw / 2 >= ex + ew / 2 + 12, "right of the embedding, with room for the arrow");
+      assert.ok(vx + vw / 2 <= STACK_W);
+      assert.ok(g.blocks.final_norm[1] < vy - vh, "far from the final norm");
+      const group = svg.match(/<g data-part="vision".*?<\/g>/s)[0];
+      assert.deepEqual([...group.matchAll(/<text[^>]*>(.*?)<\/text>/g)].map((m) => m[1]), ["Vision tower", "patch 16", "→ 27 blocks", "→ merge 2×2"]);
+      assert.match(group, new RegExp(`<line x1="${vx - vw / 2}" y1="${vy}" x2="${ex + ew / 2 + 6}" y2="${vy}"[^>]*stroke-dasharray`), "a dashed line from the tower to the embedding");
+      assert.match(group, new RegExp(`<path d="M${ex + ew / 2 + 6} ${vy - 3.5} L${ex + ew / 2} ${vy} `), "its arrow points into the embedding");
+    }
+  });
+
   it("draws the MTP head for DeepSeek-V3, whose MTP module is stored as layer 61", () => {
     const deepseek = archOf("deepseek-ai__DeepSeek-V3");
     assert.match(stackOf(deepseek, 3, T).svg, /data-part="mtp"/);

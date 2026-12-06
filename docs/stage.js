@@ -563,7 +563,7 @@ function trailOverlay(trail, { cx, blocks, hops, skips }) {
 
 /**
  * The dotted line from where the token is to the stage. It leaves a box's right edge, or, when another box stands to its right,
- * its bottom edge, and runs under that box before it turns to the stage.
+ * its bottom edge, and runs under that box, and under its own box if that one is taller, before it turns to the stage.
  */
 function leader(trail, { blocks }) {
   if (!trail.at) return "";
@@ -571,7 +571,8 @@ function leader(trail, { blocks }) {
   const y = Math.max(WIDE.y + 60, Math.min(WIDE.y + SH * WIDE.scale - 60, by));
   const beside = Object.values(blocks).filter(([cx, cy, bw, bh]) => cx - bw / 2 > bx + w / 2 && Math.abs(cy - by) < bh / 2);
   const past = Math.max(...beside.map(([cx, , bw]) => cx + bw / 2)) + 7;
-  const start = beside.length ? `M${f1(bx + w / 2 - 14)},${f1(by + h / 2)} V${f1(by + h / 2 + 9)} H${f1(past)}` : `M${bx + Math.max(w / 2, 14) + 7},${by}`;
+  const under = Math.max(by + h / 2, ...beside.map(([, cy, , bh]) => cy + bh / 2)) + 9;
+  const start = beside.length ? `M${f1(bx + w / 2 - 14)},${f1(by + h / 2)} V${f1(under)} H${f1(past)}` : `M${bx + Math.max(w / 2, 14) + 7},${by}`;
   return `<path class="leader" d="${start} L${WIDE.x},${f1(y)}" fill="none" stroke="${T.hot}" stroke-opacity="0.7" stroke-width="1.4" stroke-dasharray="2,4"/>`;
 }
 

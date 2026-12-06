@@ -247,6 +247,30 @@ describe("explanations", () => {
   });
 });
 
+describe("the vision tower (Qwen4MoeModel.forward writes its output over the image tokens' embeddings)", () => {
+  const vision = (arch) => PARTS.vision.explain(arch);
+  it("reads its path from vision_config: patch size, block count and the patch merge", () => {
+    const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
+    assert.deepEqual(qwen4.vision, { patch: 16, depth: 27, merge: 2, out: 2048, deepstack: [] });
+    assert.match(vision(qwen4), /16×16-pixel patches, runs them through 27 blocks and merges each 2×2 group of patches into one 2,048-wide vector/);
+    assert.match(vision(qwen4), /take the place of the embeddings of the image placeholder tokens, before layer 0/);
+    assert.doesNotMatch(vision(qwen4), /extra tokens/);
+  });
+  it("counts the blocks and reads the patch from the tensors when vision_config is silent, and writes ? for the rest", () => {
+    const arch = buildArch(source(BASE, {
+      "model.visual.patch_embed.proj.weight": [8, 3, 2, 14, 14], "model.visual.blocks.0.norm1.weight": [8], "model.visual.blocks.1.norm1.weight": [8],
+    }));
+    assert.deepEqual(arch.vision, { patch: 14, depth: 2, merge: null, out: null, deepstack: [] });
+    assert.match(vision(arch), /14×14-pixel patches, runs them through 2 blocks\. Its output vectors take the place/);
+  });
+  it("says which decoder layers deepstack also feeds (Qwen3-VL)", () => {
+    const raw = { vision_config: { depth: 24, patch_size: 16, spatial_merge_size: 2, out_hidden_size: 64, deepstack_visual_indexes: [5, 11, 17] }, text_config: BASE };
+    const arch = buildArch({ ...source(BASE, { "model.visual.blocks.0.norm1.weight": [8] }), rawConfig: raw });
+    assert.match(vision(arch), /Features after vision blocks 5, 11 and 17 are also added to the image tokens' hidden states after decoder layers 0, 1 and 2\./);
+  });
+  it("is absent without a vision tower", () => assert.equal(archOf("Qwen__Qwen3-0.6B").vision, null));
+});
+
 describe("parallel attention and feed-forward", () => {
   const blockOf = (config, shapes = {}) => buildArch(source({ ...BASE, ...config }, shapes)).block.stations;
   it("follows transformers per model type", () => {

@@ -91,6 +91,15 @@ describe("step-through picture of a layer with the n-gram input (Qwen4 layer 1)"
     assert.ok(draw("ngram").includes(`d="${route}"`));
     assert.ok(!draw("embed").includes(`d="${route}"`));
   });
+  it("runs the leader from the embedding under the vision tower beside it, not through it", () => {
+    const { blocks } = columnGeometry(qwen4, 1);
+    const [, ey, , eh] = blocks.embed;
+    const [vx, vy, vw, vh] = blocks.vision;
+    const leader = draw("embed").match(/<path class="leader" d="M[\d.]+,[\d.]+ V([\d.]+) H([\d.]+) L/);
+    assert.ok(leader, "the leader leaves the embedding's bottom edge");
+    assert.ok(Number(leader[1]) > Math.max(ey + eh / 2, vy + vh / 2), "and turns below both boxes");
+    assert.ok(Number(leader[2]) > vx + vw / 2, "then passes the tower before it turns to the stage");
+  });
   it("leaves every other layer's picture as it was, with no n-gram box", () => {
     const steps0 = stepsFor(qwen4, sourceOf("Qwen__Qwen4-35B-A3B").config, 0, { position: 10 });
     const svg = renderStepSvg(qwen4, { layer: 0, steps: steps0, idx: 1, pos: 10 });

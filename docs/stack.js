@@ -1,7 +1,7 @@
 // Pure: the model column, bottom to top. Token ids, the embedding, the decoder blocks, the final norm and the LM head.
 // The selected layer's run of blocks is drawn in full, every other run as one short block that a click draws in full.
 // Measured first, then drawn: stackOf lays the column out in its own coordinates, with the top-left corner at (0, 0).
-import { PARTS, ffnAct, fmtInt, normKind } from "./arch.js";
+import { PARTS, ffnAct, fmtInt, normKind, visionPath } from "./arch.js";
 import { collect, looksAt } from "./looks.js";
 import { attnNames, glossOf } from "./names.js";
 import { FONT, THEMES, arrowLeft, arrowUp, clickable, esc, f1, kindColor, line, monoW, pill, rect, text, tint, wash, wrapJoints, wrapRich } from "./svg.js";
@@ -13,7 +13,7 @@ const BLOCK_W = 340;
 const BOX_W = 240;
 const NORM_W = 176;
 const FINAL_W = 172;
-const SIDE = { x: CX + BOX_W / 2 + 6, w: 94, h: 42 }; // the MTP head and the vision tower, off to the right of the main path
+const SIDE = { x: CX + BOX_W / 2 + 6, w: 94, h: 42 }; // the MTP head, off to the right of the main path; the vision tower ends level with it
 export const STACK_W = SIDE.x + SIDE.w;
 const MAX_RUNS = 6;
 const RUN_GAP = 22;
@@ -133,6 +133,7 @@ function box(T, { cx = CX, top, w, h, color, title, sub, gloss, strong = false, 
  *   skips = { [add]: pathD } for each add in arch.block.skips.
  *   A layer that begins with a side input adds that part's waypoint (blockAt in looks.js): its box in blocks, and its hop, which carries the
  *   route from the token-ids stub into the box and from the box into the add on the streams.
+ *   A model with a vision tower adds its box as blocks.vision. No step crosses it, but the step view's leader passes around it.
  * @property {Record<"attn" | "ffn" | "norm1" | "ngram", { x: number, y: number, h: number, lead?: number }>} anchors  where a panel's connector leaves
  *   the part's right edge; with `lead`, it leaves the bottom edge at (x, y) and turns right at y = lead
  */
@@ -184,6 +185,12 @@ function drawStack(arch, layer, T, { glosses, selected, interactive }, bottom) {
   svg.push(own("embed", embTop, BOX_W, embH, box(T, { top: embTop, w: BOX_W, h: embH, color: T.op.embed, title: "Token embedding", sub: embSub, gloss: words.embed, strong: true })));
   waypoint("embed", embTop + embH / 2, BOX_W, embH);
   geo.hops.embed = [tokTop, embTop + embH];
+  if (arch.globals.vision.length > 0) {
+    hasSides = true;
+    const v = visionBox(T, arch.vision, embTop + embH / 2);
+    svg.push(part("vision", v.box, v.svg));
+    geo.blocks.vision = [v.box.x + v.box.w / 2, v.box.y + v.box.h / 2, v.box.w, v.box.h];
+  }
 
   // the decoder blocks, in a container when they repeat or loop
   const container = info.repeat > 1 || arch.loops > 1;
@@ -225,7 +232,7 @@ function drawStack(arch, layer, T, { glosses, selected, interactive }, bottom) {
     y = cTop;
   }
 
-  // the final norm and the head, with the MTP head and the vision tower beside them
+  // the final norm and the head, with the MTP head beside the head
   const streamsNote = streams ? `${streams.short} read-out · ${norm}` : `Final ${norm}`;
   const fnTop = y - 28 - 26;
   svg.push(bun(y, fnTop + 26));
@@ -242,18 +249,15 @@ function drawStack(arch, layer, T, { glosses, selected, interactive }, bottom) {
   svg.push(text(T, CX, hdTop - 32, "logits", { size: FONT.label, mono: true, fill: T.quiet, anchor: "middle" }));
   waypoint("out", hdTop - 36, 0, 0);
   geo.hops.out = [hdTop, hdTop - 27];
-  const sides = [
-    { id: "mtp", title: "MTP head", sub: "speculative", at: hdTop + hdH / 2, from: CX + BOX_W / 2, on: arch.globals.mtp.length > 0 },
-    { id: "vision", title: "Vision tower", sub: "images", at: fnTop + 13, from: CX + FINAL_W / 2, on: arch.globals.vision.length > 0 },
-  ].filter((s) => s.on);
-  for (const s of sides) {
+  if (arch.globals.mtp.length > 0) {
     hasSides = true;
-    const top = s.at - SIDE.h / 2;
-    const inner = line(s.from, s.at, SIDE.x, s.at, T.hair2, 1, ' stroke-dasharray="3 3"')
+    const at = hdTop + hdH / 2;
+    const top = at - SIDE.h / 2;
+    const inner = line(CX + BOX_W / 2, at, SIDE.x, at, T.hair2, 1, ' stroke-dasharray="3 3"')
       + rect(SIDE.x, top, SIDE.w, SIDE.h, { fill: wash(T, T.op.embed, 0.05), stroke: tint(T.op.embed, 0.6), sw: 1, rx: 8, dash: "4 3" })
-      + text(T, SIDE.x + SIDE.w / 2, top + 18, s.title, { size: 12, weight: 600, anchor: "middle" })
-      + text(T, SIDE.x + SIDE.w / 2, top + 33, s.sub, { size: FONT.label, mono: true, anchor: "middle", fill: T.muted });
-    svg.push(part(s.id, { x: SIDE.x, y: top, w: SIDE.w, h: SIDE.h }, inner));
+      + text(T, SIDE.x + SIDE.w / 2, top + 18, "MTP head", { size: 12, weight: 600, anchor: "middle" })
+      + text(T, SIDE.x + SIDE.w / 2, top + 33, "speculative", { size: FONT.label, mono: true, anchor: "middle", fill: T.muted });
+    svg.push(part("mtp", { x: SIDE.x, y: top, w: SIDE.w, h: SIDE.h }, inner));
   }
 
   const top = hdTop - 44;
@@ -319,6 +323,25 @@ function inputLead(T, input, { part, glosses, streams, b }) {
     svg: stub + part(input.part, { x, y: top, w: INPUT.w, h }, body.join("")) + wires + add(T, CX, ay) + note,
     geo: { block: [bx, top + h / 2, INPUT.w, h], hop: [stubTop, bottom, route], anchor: { x: x + INPUT.w, y: top, h } },
   };
+}
+
+const VISION_GAP = 16; // the room left of the vision tower for the arrow into the embedding
+
+/**
+ * The vision tower, right of the token embedding and level with it, with a dashed arrow into the embedding: its output is written over
+ * the image tokens' embeddings before layer 0. The box writes the tower's path, wrapped to its width. `box` is where it stands.
+ */
+function visionBox(T, vision, cy) {
+  const x = CX + BOX_W / 2 + VISION_GAP;
+  const w = STACK_W - x;
+  const subs = wrapMono(visionPath(vision), FONT.label, w - 8);
+  const h = 28 + subs.length * 14;
+  const top = cy - h / 2;
+  const svg = line(x, cy, CX + BOX_W / 2 + 6, cy, T.muted, 1.1, ' stroke-dasharray="3 3"') + arrowLeft(CX + BOX_W / 2, cy, T.muted)
+    + rect(x, top, w, h, { fill: wash(T, T.op.embed, 0.05), stroke: tint(T.op.embed, 0.6), sw: 1, rx: 8, dash: "4 3" })
+    + text(T, x + w / 2, top + 18, "Vision tower", { size: 12, weight: 600, anchor: "middle" })
+    + subs.map((s, i) => text(T, x + w / 2, top + 33 + i * 14, s, { size: FONT.label, mono: true, anchor: "middle", fill: T.muted })).join("");
+  return { box: { x, y: top, w, h }, svg };
 }
 
 /** The selected layer's block in full: norm, attention, add, norm, feed-forward, add, with the residual lines around them. */

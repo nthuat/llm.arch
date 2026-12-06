@@ -67,6 +67,11 @@ describe("the figure", () => {
     assert.match(svg, /COLOUR = OPERATION|used by one token/);
   });
 
+  it("says in its header that the vision tower feeds the token path and the MTP head is off it", () => {
+    const header = [...renderSvg(archOf("Qwen__Qwen4-35B-A3B"), { layer: 3 }).matchAll(/<text[^>]*>(.*?)<\/text>/g)].map((m) => m[1].replace(/<[^>]+>/g, "")).find((s) => /parameters/.test(s));
+    assert.match(header, / · vision tower 446\.6M embeds the image tokens · off the token path: MTP head 858\.6M$/);
+  });
+
   it("sets no text smaller than the label size, in any model", () => {
     for (const id of MODEL_IDS) {
       const arch = archOf(id);

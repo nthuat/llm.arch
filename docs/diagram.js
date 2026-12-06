@@ -30,10 +30,9 @@ function header(T, arch, title) {
   const d = arch.dims;
   const m = arch.moe;
   const out = [titleText(T, title || arch.title)];
-  const off = [];
-  if (arch.params.byPart.vision) off.push(`vision tower [${fmtParams(arch.params.byPart.vision)}]`);
-  if (arch.params.byPart.mtp) off.push(`MTP head [${fmtParams(arch.params.byPart.mtp)}]`);
-  out.push(rich(T, MARGIN, 80, paramsLine(arch) + (off.length ? ` · off the token path: ${off.join(", ")}` : ""), { size: 14 }));
+  const { vision, mtp } = arch.params.byPart;
+  const extra = [vision ? `vision tower [${fmtParams(vision)}] embeds the image tokens` : "", mtp ? `off the token path: MTP head [${fmtParams(mtp)}]` : ""];
+  out.push(rich(T, MARGIN, 80, [paramsLine(arch), ...extra.filter(Boolean)].join(" · "), { size: 14 }));
   const cells = [
     ["LAYERS", fmtInt(d.layers)], ["HIDDEN", fmtInt(d.hidden)],
     ["HEADS", arch.attn === "MLA" ? `${d.heads} · latent ${d.kvLatent ?? "?"}` : `${d.heads} q · ${d.kvHeads} kv × ${d.headDim}`],
