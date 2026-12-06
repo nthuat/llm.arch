@@ -83,6 +83,14 @@ describe("the residual panel", () => {
   });
 });
 
+describe("the feed-forward panel", () => {
+  it("draws Granite's stacked experts as one routed expert, and a quarter of them per token", () => {
+    const text = flat(draw(archOf("ibm-granite__granite-3.1-1b-a400m-instruct"), 0, "ffn"));
+    assert.match(text, /ONE ROUTED EXPERT · ×32/);
+    assert.match(text, /12\.6M of the 50\.4M weights in this block run for one token/);
+  });
+});
+
 describe("every panel", () => {
   for (const id of MODEL_IDS) {
     for (const configOnly of [false, true]) {

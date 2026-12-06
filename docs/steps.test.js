@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildArch, fmtBytes, fmtFlops } from "./arch.js";
 import { modelTotals, stepsFor } from "./steps.js";
+import { archOf, sourceOf } from "../fixtures/models.js";
 
 const BASE = {
   vocab_size: 100, hidden_size: 64, num_hidden_layers: 2, num_attention_heads: 4, num_key_value_heads: 2,
@@ -63,6 +64,16 @@ describe("dense GQA layer", () => {
   });
   it("rejects a position that is not a positive whole number", () => {
     for (const bad of [0, -3, 1.5, NaN]) assert.throws(() => journey(dense(), 0, bad), RangeError);
+  });
+});
+
+describe("experts stored as one stack per layer (Granite MoE)", () => {
+  const granite = { arch: archOf("ibm-granite__granite-3.1-1b-a400m-instruct"), config: sourceOf("ibm-granite__granite-3.1-1b-a400m-instruct").config };
+  it("reads 8 of the 32 stacked experts at their real width", () => {
+    const experts = byId(journey(granite, 0), "experts");
+    assert.equal(experts.ops[0].to, "gate, up [512] each, per expert");
+    assert.equal(experts.approx, false);
+    assert.match(experts.note, /touches 25% of them/);
   });
 });
 

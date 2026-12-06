@@ -37,6 +37,8 @@ QUANT_META = re.compile(
     r"|weight_shape|absmax|nested_absmax|quant_map|nested_quant_map|SCB)$|\.quant_state\."
 )
 OUTPUT_HEAD = re.compile(r"(^|\.)lm_head\.(weight|bias)")
+# Expert được route: experts.N.* hoặc stack experts.* gộp, và stack một-tensor-mỗi-layer của Granite. Shared expert không tính.
+ROUTED = re.compile(r"\.experts\.|(^|\.)block_sparse_moe\.(input|output)_linear\.")
 Tensors = dict[str, tuple[str, list[int]]]
 Quant = tuple[str, int]
 
@@ -126,7 +128,7 @@ def param_breakdown(tensors: Tensors, cfg: dict, quant: Quant | None) -> tuple[d
     for name, n in param_counts(tensors, cfg, quant).items():
         part = part_of(name, cfg)
         parts[part] += n
-        if part == "core" and ".experts." in name and "shared" not in name:
+        if part == "core" and ROUTED.search(name) and "shared" not in name:
             routed += n
     n_experts, top_k = first_int(cfg, EXPERT_COUNT_KEYS), first_int(cfg, EXPERT_TOPK_KEYS)
     core = parts["core"]

@@ -1,7 +1,7 @@
 // Pure: the zoom panels to the right of the stack: attention, feed-forward and residual.
 // A panel is a title, one plain sentence on what the part does and why, and a stack of rows: weight glyphs drawn to their real
 // shapes, facts, and the illustration of a mechanism. Rows are measured first and drawn into the panel's width.
-import { fmtInt, fmtParams } from "./arch.js";
+import { fmtInt, fmtParams, isRouted } from "./arch.js";
 import { INSETS } from "./insets.js";
 import { looksAt } from "./looks.js";
 import { attnNames } from "./names.js";
@@ -382,10 +382,10 @@ function ffnPanel(arch, layer, T) {
     });
   }
 
-  const routed = mats.filter((x) => /experts\./.test(x.pattern) && !/shared/.test(x.pattern));
+  const routed = mats.filter((x) => isRouted(x.pattern));
   const shared = mats.filter((x) => /shared_expert/.test(x.pattern) && !/shared_expert_gate/.test(x.pattern));
   const router = mats.find((x) => /\.(gate|router)$/.test(x.pattern.replace(/\.weight$/, "")) && !/experts/.test(x.pattern));
-  const routedParams = sum(groups, (p) => /experts\./.test(p) && !/shared/.test(p));
+  const routedParams = sum(groups, isRouted);
   const active = params - routedParams + (routedParams / moe.experts) * moe.topK;
   const width = moe.expertDim ?? (routed.find((x) => x.name === "gate_up_proj")?.out ?? 0) / 2;
   const glyphGroups = routed.length ? [{ title: `ONE ROUTED EXPERT · ×${moe.experts}`, items: routed.sort(byFfn).map(glyph) }] : [];

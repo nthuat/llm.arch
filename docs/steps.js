@@ -1,6 +1,6 @@
 // Pure domain: (Arch, config, layer, position) -> the journey of one token through the model. No DOM.
 // Flow registries pick the step builders per layer, so the UI never branches on attention or MLP kind.
-import { DEFAULT_BYTES, fmtBytes, fmtInt, normKind, trim } from "./arch.js";
+import { DEFAULT_BYTES, fmtBytes, fmtInt, isRouted, normKind, trim } from "./arch.js";
 
 export const DEFAULT_POSITION = 4096;
 const KV_BYTES = 2; // KV cache and recurrent state, assumed bf16 at runtime
@@ -43,7 +43,7 @@ function splitFfn(groups) {
   const kinds = { hc: [], router: [], shared: [], routed: [], dense: [] };
   for (const g of groups) {
     const p = g.pattern;
-    const kind = HC_RE.test(p) ? "hc" : ROUTER_RE.test(p) ? "router" : /shared/.test(p) ? "shared" : /\.experts\./.test(p) ? "routed" : "dense";
+    const kind = HC_RE.test(p) ? "hc" : ROUTER_RE.test(p) ? "router" : /shared/.test(p) ? "shared" : isRouted(p) ? "routed" : "dense";
     kinds[kind].push(g);
   }
   return kinds;
@@ -294,7 +294,7 @@ function routerStep(ctx) {
 
 function expertDim(ctx) {
   const m = ctx.arch.moe;
-  const down = firstShape(ctx.ffn.routed, /down_proj|\.w2\./);
+  const down = firstShape(ctx.ffn.routed, /down_proj|\.w2\.|output_linear/);
   const left = down?.filter((x) => x !== m?.experts && x !== ctx.hidden);
   return left?.[0] ?? m?.expertDim ?? null;
 }

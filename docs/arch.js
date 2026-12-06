@@ -11,6 +11,12 @@ const LAYER_PREFIX_RE = /^.*?layers\.\d+\./;
 const MAIN_LAYER_RE = /^(?:model\.)?(?:language_model\.)?layers\.(\d+)\./;
 const MOE_EVIDENCE = /\.(experts|moe)\./;
 
+/**
+ * Whether a tensor holds routed experts: experts.N.* or a fused experts.* stack, or Granite's one stack per layer
+ * (block_sparse_moe.input_linear and output_linear, [experts, out, in]). Shared experts are not routed.
+ */
+export const isRouted = (name) => /\.experts\.|(^|\.)block_sparse_moe\.(input|output)_linear\./.test(name) && !/shared/.test(name);
+
 // ---------- formatting ----------
 
 export const fmtInt = (n) => Number(n).toLocaleString("en-US");
@@ -266,10 +272,10 @@ function scanTensors(tensors, nLayers, quant, tiedHead, mtp) {
     const stored = tensorSize(name, tensor, quant);
     const size = tiedHead && part === "head" ? { ...stored, params: 0 } : stored;
     byPart[PARTS[part].bucket] += size.params;
-    if (PARTS[part].bucket === "core" && name.includes(".experts.") && !name.includes("shared")) routed += size.params;
+    if (PARTS[part].bucket === "core" && isRouted(name)) routed += size.params;
     if (inLayer) {
       layers[found.layer].parts[part].push([collapse(name.replace(LAYER_PREFIX_RE, "")), tensor, size]);
-      layers[found.layer].moe ||= MOE_EVIDENCE.test(name);
+      layers[found.layer].moe ||= MOE_EVIDENCE.test(name) || isRouted(name);
     } else {
       globals[part].push([collapse(name), tensor, size]);
     }

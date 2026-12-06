@@ -4,6 +4,7 @@ import { afterEach, describe, it } from "node:test";
 import { PARTS, buildArch, collapse, configEntries, period, summarize, totalParams } from "./arch.js";
 import { renderSvg } from "./diagram.js";
 import { HfError, fetchModel, parseRepoInput } from "./hf.js";
+import { archOf } from "../fixtures/models.js";
 
 const BASE = {
   vocab_size: 100, hidden_size: 64, num_hidden_layers: 4, num_attention_heads: 48, num_key_value_heads: 8,
@@ -146,6 +147,14 @@ describe("param breakdown", () => {
   });
   it("active equals core without MoE keys", () => {
     assert.equal(buildArch(source({ ...BASE, num_hidden_layers: 1 }, shapes)).params.activeCore, 24);
+  });
+});
+
+describe("routed experts stored as one stack per layer (Granite MoE)", () => {
+  const granite = archOf("ibm-granite__granite-3.1-1b-a400m-instruct");
+  it("reads every layer as MoE and counts 8 of the 32 experts as active", () => {
+    assert.deepEqual([...new Set(granite.layers.map((l) => l.mlpType))], ["moe"]);
+    assert.equal(granite.params.activeCore, 378_323_968);
   });
 });
 
