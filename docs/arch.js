@@ -94,7 +94,9 @@ function ffnExplain(arch, layer) {
     if (!m) return "This layer routes each token to a few expert feed-forward blocks; the config does not give the expert counts.";
     const shared = m.shared ? ` plus ${plural(m.shared, "shared expert")}` : "";
     const size = m.expertDim ? ` with hidden size ${fmtInt(m.expertDim)}` : "";
-    const router = m.router ? ` The router: ${m.router.text[0].toLowerCase()}${m.router.text.slice(1, -1)} (${m.router.ref.replace(/ \((\w+)\)$/, ", $1")}).` : "";
+    // The file name and class only: the whole path is one unbreakable run wider than the side panel.
+    const source = m.router?.ref.replace(/^.*\/([^/]+) \((\w+)\)$/, "$1, $2");
+    const router = m.router ? ` The router: ${m.router.text[0].toLowerCase()}${m.router.text.slice(1, -1)} (${source}).` : "";
     const gate = m.sharedGate ? " The shared expert's output is scaled by sigmoid(shared_expert_gate(x)) before it is added." : "";
     return `A router sends each token to ${m.topK} of ${m.experts} experts${shared}; only those run. Each expert is a small feed-forward block${size}.${router}${gate}`;
   }

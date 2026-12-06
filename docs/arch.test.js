@@ -4,7 +4,7 @@ import { afterEach, describe, it } from "node:test";
 import { PARTS, buildArch, collapse, configEntries, drawnParts, period, summarize, totalParams } from "./arch.js";
 import { renderSvg } from "./diagram.js";
 import { HfError, fetchModel, parseRepoInput } from "./hf.js";
-import { archOf, sourceOf } from "../fixtures/models.js";
+import { MODEL_IDS, archOf, sourceOf } from "../fixtures/models.js";
 
 const BASE = {
   vocab_size: 100, hidden_size: 64, num_hidden_layers: 4, num_attention_heads: 48, num_key_value_heads: 8,
@@ -336,12 +336,21 @@ describe("the feed-forward part's explanation on an MoE layer", () => {
     const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
     const text = PARTS.ffn.explain(qwen4, qwen4.layers[3]);
     assert.match(text, /^A router sends each token to 8 of 256 experts plus 1 shared expert; only those run\. Each expert is a small feed-forward block with hidden size 512\./);
-    assert.match(text, / The router: softmax over all 256 experts' scores, then the top 8; their 8 weights are rescaled to sum to 1 \(transformers\/src\/transformers\/models\/qwen4_moe\/modeling_qwen4_moe\.py, Qwen4MoeTextTopKRouter\)\./);
+    assert.match(text, / The router: softmax over all 256 experts' scores, then the top 8; their 8 weights are rescaled to sum to 1 \(modeling_qwen4_moe\.py, Qwen4MoeTextTopKRouter\)\./);
     assert.match(text, / The shared expert's output is scaled by sigmoid\(shared_expert_gate\(x\)\) before it is added\.$/);
     const deepseek = archOf("deepseek-ai__DeepSeek-V3");
     assert.doesNotMatch(PARTS.ffn.explain(deepseek, deepseek.layers[3]), /shared_expert_gate/);
     const laguna = archOf("poolside__Laguna-S-2.1");
     assert.doesNotMatch(PARTS.ffn.explain(laguna, laguna.layers[2]), /The router:/);
+  });
+  it("wraps inside the 387 px side panel: no unbroken run is longer than a class name, for any model with a router line", () => {
+    for (const id of MODEL_IDS) {
+      const arch = archOf(id);
+      const layer = arch.layers.find((l) => l.mlpType === "moe");
+      if (!arch.moe?.router || !layer) continue;
+      const longest = Math.max(...PARTS.ffn.explain(arch, layer).split(/\s+/).map((w) => w.length));
+      assert.ok(longest <= 32, `${id}: a ${longest}-character run`);
+    }
   });
 });
 
