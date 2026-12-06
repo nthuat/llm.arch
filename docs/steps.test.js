@@ -375,7 +375,13 @@ describe("a Gated DeltaNet layer, as Qwen4MoeTextGatedDeltaNet.forward and torch
     const state = byId(journey(qwen4, 0), "state");
     assert.equal(state.flops, 7 * 32 * 128 * 128 + 2 * 8192 * 4);
     assert.equal(state.approx, true);
-    assert.match(state.note, /7 FLOPs per state value/);
+    assert.match(state.note, /7 FLOPs per state value\. The conv keeps the last 3 inputs of each of its 8,192 channels, 24,576 values\./);
+  });
+  it("reads and writes the state at 4 bytes per value where the config's mamba_ssm_dtype is float32, and at 2 where it says nothing", () => {
+    const state = byId(journey(qwen4, 0), "state");
+    assert.equal(state.bytesRead, 32 * 128 * 128 * 4);
+    assert.match(state.note, /Keeps a fixed 2 MiB state per layer at 4 bytes per value \(the config's mamba_ssm_dtype is float32\)/);
+    assert.equal(byId(journey(next, 0), "state").bytesRead, 32 * 128 * 128 * 2, "Qwen3-Next's config has no mamba_ssm_dtype");
   });
   it("runs the gated RMSNorm before the output matrix, and names that matrix out_proj", () => {
     const qOut = byId(journey(qwen4, 0), "o_proj");
@@ -419,7 +425,8 @@ describe("n-gram embedding at the start of a layer (Qwen4 layer 1)", () => {
     assert.equal(ngram.kvBytes, 0);
     assert.match(ngram.note, /16 table rows \(4 KiB\)/);
     assert.match(ngram.note, /20\.48B values of the table/);
-    assert.match(ngram.note, /all 4 streams before the layer's first norm\. Across an end-of-sequence token, or before the text starts, the earlier ids read as EOS\.$/);
+    assert.match(ngram.note, /all 4 streams before the layer's first norm\. Across an end-of-sequence token, or before the text starts, the earlier ids read as EOS\./);
+    assert.match(ngram.note, / The conv keeps the last 9 gated values of each of its 8,192 channels, 73,728 values, and the module the last 2 token ids, the same at any length\.$/, "short_conv_state_len = (4 − 1) × 3");
   });
   it("adds the step to the model's totals once, and leaves the other layers' steps alone", () => {
     const all = qwen4.arch.layers.map((layer) => journey(qwen4, layer.index));

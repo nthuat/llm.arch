@@ -308,6 +308,7 @@ function gdnStateOps(f, heads, kd, vd) {
   const qk = f.qkHeads;
   const share = gdnShare(f);
   const width = qk ? 2 * qk * kd + heads * vd : null;
+  const held = width && f.convKernel ? ` The conv keeps the last ${f.convKernel - 1} inputs of each of its ${fmtInt(width)} channels, ${fmtInt(width * (f.convKernel - 1))} values.` : "";
   return {
     ops: [
       { label: "conv + SiLU", from: `q, k, v [${u(width)}]`, to: `same, each channel convolved over its last ${u(f.convKernel)} inputs` },
@@ -317,7 +318,7 @@ function gdnStateOps(f, heads, kd, vd) {
     ],
     convFlops: width && f.convKernel ? 2 * width * f.convKernel : 0,
     words: `A causal conv (kernel ${u(f.convKernel)}) with SiLU mixes each q, k and v channel over its last ${u(f.convKernel)} inputs. q and k are L2-normalised, q is scaled by 1/√${kd}, and each q/k head serves ${share} v heads. `
-      + "Each token the state S is multiplied by exp(g), β·(v − Sᵀk) is written along k, and o = Sᵀq is read out: 7 FLOPs per state value. ",
+      + `Each token the state S is multiplied by exp(g), β·(v − Sᵀk) is written along k, and o = Sᵀq is read out: 7 FLOPs per state value.${held} `,
   };
 }
 
@@ -329,10 +330,13 @@ function stateStep(ctx) {
   const elems = heads * kd * vd;
   const gdn = gdnOf(ctx);
   const rule = gdn ? gdnStateOps(gdn.facts, heads, kd, vd) : null;
+  // The delta rule runs in float32 (the state is created in the values' fp32 dtype), and a config that says so stores it that way.
+  const fp32 = config.mamba_ssm_dtype === "float32";
+  const per = fp32 ? 4 : KV_BYTES;
   return step({
-    id: "state", part: "attn", title: "Recurrent state update", approx: true, flops: rule ? 7 * elems + rule.convFlops : 4 * elems, bytesRead: elems * KV_BYTES,
+    id: "state", part: "attn", title: "Recurrent state update", approx: true, flops: rule ? 7 * elems + rule.convFlops : 4 * elems, bytesRead: elems * per,
     ops: rule?.ops ?? [{ label: "state", from: `S [${heads} × ${kd} × ${vd}] + k, v, q`, to: `S' [${heads} × ${kd} × ${vd}], o [${heads * vd}]` }],
-    note: `${rule?.words ?? ""}Keeps a fixed ${fmtBytes(elems * KV_BYTES)} state per layer at 2 bytes per value, read and rewritten every token. It does not grow with position, so this layer appends nothing to the KV cache. FLOPs are an estimate.`,
+    note: `${rule?.words ?? ""}Keeps a fixed ${fmtBytes(elems * per)} state per layer at ${per} bytes per value${fp32 ? " (the config's mamba_ssm_dtype is float32)" : ""}, read and rewritten every token. It does not grow with position, so this layer appends nothing to the KV cache. FLOPs are an estimate.`,
   });
 }
 
@@ -527,6 +531,10 @@ function ngramStep(ctx) {
   const row = width && lookups ? Math.round(width * bytesPerParam(match(arch.globals.embed, /ngram_embedding/))) : 0;
   const e = width ? vec("e", width) : "e";
   const all = streams ? `${streams} × ${h}` : `streams × ${h}`;
+  // _short_conv keeps (kernel − 1) × dilation past inputs per channel (short_conv_state_len), and the module the last ngram_size − 1 token ids.
+  const [channels, , kernel] = firstShape(tl.ngram, /(^|[._])conv1d\.weight$/) ?? [];
+  const past = kernel && Number.isInteger(f.ngramSize) ? (kernel - 1) * f.ngramSize : null;
+  const held = past ? ` The conv keeps the last ${past} gated values of each of its ${fmtInt(channels)} channels, ${fmtInt(past * channels)} values, and the module the last ${f.ngramSize - 1} token ids, the same at any length.` : "";
   return step({
     id: "ngram", part: "ngram", title: "N-gram embedding added to the streams", ...matmul(w), bytesRead: w.bytes + row, approx: w.estimated,
     ops: [
@@ -536,7 +544,7 @@ function ngramStep(ctx) {
       { label: "norm_conv, conv, add back", from: `v [${all}]`, to: `out [${all}] = v + SiLU(conv(RMSNorm(v)))` },
       { label: "add to the streams", from: `x [${all}] + out [${all}]`, to: `x [${all}]` },
     ],
-    note: `Reads ${lookups ? `${lookups} table rows` : "its table rows"}${row ? ` (${fmtBytes(row)})` : ""} at the hashed positions, so the ${f.tableParams ? `${fmtParams(f.tableParams)} values of the ` : ""}table cost nothing beyond those rows. Then it reads ${fmtInt(w.params)} weights (${fmtBytes(w.bytes)}) of projections, norms and the conv, gates the value per stream against that stream, and adds the result to ${streams ? `all ${streams}` : "every"} streams before the layer's first norm. Across an end-of-sequence token, or before the text starts, the earlier ids read as EOS.`,
+    note: `Reads ${lookups ? `${lookups} table rows` : "its table rows"}${row ? ` (${fmtBytes(row)})` : ""} at the hashed positions, so the ${f.tableParams ? `${fmtParams(f.tableParams)} values of the ` : ""}table cost nothing beyond those rows. Then it reads ${fmtInt(w.params)} weights (${fmtBytes(w.bytes)}) of projections, norms and the conv, gates the value per stream against that stream, and adds the result to ${streams ? `all ${streams}` : "every"} streams before the layer's first norm. Across an end-of-sequence token, or before the text starts, the earlier ids read as EOS.${held}`,
   });
 }
 

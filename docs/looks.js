@@ -27,8 +27,9 @@ const num = (v) => (typeof v === "number" ? n(v) : v);
 
 const have = (f, ...keys) => keys.every((k) => f[k] !== undefined && f[k] !== null);
 
-const stateFact = (heads, dk, dv) => ({
-  key: "STATE", text: `No KV cache. A fixed state of [${n(heads)}] heads × [${n(dk)} × ${n(dv)}] = [${n(heads * dk * dv)}] values, the same at any length.`,
+/** `conv`, where the code was read (Gated DeltaNet), is what the causal conv keeps: the last kernel − 1 inputs of each channel. */
+const stateFact = (heads, dk, dv, conv = 0) => ({
+  key: "STATE", text: `No KV cache. A fixed state of [${n(heads)}] heads × [${n(dk)} × ${n(dv)}] = [${n(heads * dk * dv)}] values${conv ? `, plus [${n(conv)}] the conv keeps` : ""}, the same at any length.`,
 });
 
 // What each hyper-connection variant calls its read step and its write step, as its modeling code names them.
@@ -66,7 +67,7 @@ export const LOOKS = {
     fact: (m) => {
       const f = m.facts;
       return [
-        have(f, "vHeads", "qkHeadDim", "vHeadDim") ? stateFact(f.vHeads, f.qkHeadDim, f.vHeadDim) : null,
+        have(f, "vHeads", "qkHeadDim", "vHeadDim") ? stateFact(f.vHeads, f.qkHeadDim, f.vHeadDim, have(f, "qkHeads", "convKernel") ? (2 * f.qkHeads * f.qkHeadDim + f.vHeads * f.vHeadDim) * (f.convKernel - 1) : 0) : null,
         { key: "Q, K", text: `L2-normalised, q scaled by 1/√[${f.qkHeadDim ?? "?"}]; each q/k head serves [${gdnShare(f)}] v heads.` },
         { key: "DECAY", text: "Each token the state decays by exp(−exp(A_log)·softplus(a + dt_bias)), and sigmoid(b) sets how much of v − Sᵀk is written." },
         { key: "NORM", text: `The output is RMS-normed per head, times ${gdnGate(f)}(z), before out_proj.` },
