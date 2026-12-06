@@ -165,6 +165,22 @@ describe("sparse_attention", () => {
     assert.match(explain, /The tokens of the unfinished group, at most 3, are added outside the budget\./);
     assert.match(explain, /Attention then reads the selected tokens only\.$/);
   });
+  it("names QSA from the config alone, on every layer that is not linear, as configuration_qwen4_moe.py builds them (indexer_n_heads enables it)", () => {
+    const withTensors = only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "sparse_attention");
+    const bare = only(archOf("Qwen__Qwen4-35B-A3B", { configOnly: true }).mechanisms, "sparse_attention");
+    assert.equal(bare.short, "QSA");
+    assert.deepEqual(bare.layers, [3, 7, 11, 15, 19, 23, 27, 31, 35, 39]);
+    assert.deepEqual(bare.layers, withTensors.layers);
+    assert.deepEqual(bare.facts, withTensors.facts);
+    assert.equal(bare.explain, withTensors.explain);
+    assert.match(bare.ref, /qwen4_moe\/modeling_qwen4_moe\.py \(Qwen4MoeTextQSAIndexer/);
+    assert.equal(only(detect({ indexer_n_heads: 4 }, layers(4, () => ({}))), "sparse_attention"), undefined, "indexer_n_heads alone is not QSA's");
+  });
+  it("says the indexer sits in each of these layers, not in a full-attention layer", () => {
+    const { explain } = only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "sparse_attention");
+    assert.match(explain, /^Each of these attention layers has a small indexer that picks the keys each query may attend to\./);
+    assert.doesNotMatch(explain, /full-attention/);
+  });
   it("derives the indexer head count from the projection when the config lacks it", () => {
     assert.equal(only(detect({}, layers(4, qsa)), "sparse_attention").facts.indexerHeads, 4);
   });

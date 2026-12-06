@@ -4,7 +4,7 @@ import { HfError, fetchConfigOnly, fetchModel, fetchTrending, parseRepoInput } f
 import { PARTS, buildArch } from "./arch.js";
 import { renderSvg, thumbnailSvg } from "./diagram.js";
 import { changes, designOf, designsOf, layerList } from "./designs.js";
-import { kindLegend } from "./names.js";
+import { kindLegend, kindName } from "./names.js";
 import { renderStepSvg } from "./stage.js";
 import { h, panelNodes } from "./panel.js";
 import { DEFAULT_POSITION, modelTotals, stepsFor } from "./steps.js";
@@ -265,7 +265,8 @@ function rulerStep({ layers, pattern }) {
   return layers.length <= 40 ? 5 : 10;
 }
 
-const layerName = (layer) => `Layer ${layer.index}, ${layer.attnType.replace(/_/g, " ")}, ${layer.mlpType === "moe" ? "MoE" : "dense"} feed-forward`;
+/** The ruler names a layer's attention as its legend does: by the mechanism that covers that kind, else by the kind. */
+const layerName = (layer) => `Layer ${layer.index}, ${kindName(session.arch, layer.attnType) ?? layer.attnType.replace(/_/g, " ")}, ${layer.mlpType === "moe" ? "MoE" : "dense"} feed-forward`;
 
 function layerButton(layer, current, extra = {}, ...kids) {
   return h("button", {

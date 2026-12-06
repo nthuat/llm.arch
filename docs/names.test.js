@@ -8,6 +8,13 @@ const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
 const plain = archOf("Qwen__Qwen3-0.6B");
 
 describe("names", () => {
+  it("names Qwen4's softmax layers QSA from the config alone, as the side panel's heading and the layer ruler say them", () => {
+    const bare = archOf("Qwen__Qwen4-35B-A3B", { configOnly: true });
+    assert.equal(kindName(bare, "full_attention"), "QSA");
+    assert.equal(kindName(qwen4, "full_attention"), "QSA");
+    assert.equal(kindName(bare, "linear_attention"), "Gated DeltaNet");
+    assert.equal(kindName(plain, "full_attention"), null, "a kind no mechanism covers keeps its own name");
+  });
   it("names a pattern kind by the mechanism that covers it", () => {
     assert.equal(kindName(qwen4, "linear_attention"), "Gated DeltaNet");
     assert.equal(kindName(qwen4, "full_attention"), "QSA");

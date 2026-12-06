@@ -1,6 +1,7 @@
 // DOM for the detail panel. All text goes through textContent, so HF-supplied strings cannot inject markup.
 import { PARTS, configEntries, drawnParts, fmtInt, fmtParams, totalParams } from "./arch.js";
 import { formatLayers } from "./mechanisms.js";
+import { kindName } from "./names.js";
 
 export function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -21,7 +22,7 @@ const breakable = (pattern) => pattern.split(/(?<=\.)/).flatMap((seg, i) => (i ?
 
 function layerHeading(arch, layer) {
   const mlp = layer.mlpType === "moe" ? "MoE feed-forward" : "dense feed-forward";
-  return `Layer ${layer.index} of ${arch.dims.layers} · ${humanType(layer.attnType)} · ${mlp}`;
+  return `Layer ${layer.index} of ${arch.dims.layers} · ${kindName(arch, layer.attnType) ?? humanType(layer.attnType)} · ${mlp}`;
 }
 
 function partButtons(arch, part, onPart) {

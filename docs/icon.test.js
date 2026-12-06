@@ -74,7 +74,7 @@ describe("the block icon", () => {
 
   it("does not throw on a config-only model or a layer that does not exist", () => {
     const cfg = archOf("Qwen__Qwen4-35B-A3B", { configOnly: true });
-    assert.deepEqual(labels(iconOf(cfg, 3, THEMES.day).svg), ["GQA", "MoE"]); // without tensors the sparse mechanism is not detected
+    assert.deepEqual(labels(iconOf(cfg, 3, THEMES.day).svg), ["QSA", "MoE"]); // indexer_n_heads names QSA without tensors
     assert.doesNotThrow(() => iconOf(qwen4, 999, THEMES.day));
   });
 });

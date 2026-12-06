@@ -261,42 +261,58 @@ const kimiDeltaAttention = entry("kimi_delta_attention", [
 
 const INDEXER = /(^|\.)self_attn\.indexer\./;
 
+const QSA_REFS = { qwen4_moe: `${QWEN4} (Qwen4MoeTextQSAIndexer; config docstring of indexer_budget and indexer_compress_ratio)` };
+const QSA_KEYS = ["indexer_budget", "indexer_compress_ratio", "indexer_n_heads", "indexer_kv_heads", "indexer_head_dim"];
+
+/** The indexer's sizes from the config, with index_qk_proj's and q_layernorm's shapes when it is silent (null on the config alone). */
+function qsaFacts(c, proj) {
+  const headDim = first(c.cfg("indexer_head_dim"), c.firstShape(/indexer\.q_layernorm\.weight$/)?.[0]);
+  const kvHeads = first(c.cfg("indexer_kv_heads")) ?? 1;
+  const budget = first(c.cfg("indexer_budget"));
+  const block = first(c.cfg("indexer_compress_ratio"));
+  return {
+    tokenBudget: budget, blockSize: block, budgetBlocks: budget && block ? Math.floor(budget / block) : null,
+    indexerHeads: first(c.cfg("indexer_n_heads"), headDim && proj ? proj[0] / headDim - kvHeads : null), indexerKvHeads: kvHeads, indexerHeadDim: headDim,
+  };
+}
+
+/**
+ * Qwen4MoeTextQSAIndexer.forward: q is RMS-normed and rotated at its token's position; keys are mean-pooled per group of
+ * indexer_compress_ratio, then RMS-normed and rotated at the group's first position; scores are ReLU(q·k) summed over heads / √d.
+ * select_compression_indices: only complete groups compete for indexer_budget // group_size picks, and with include_tail the
+ * unfinished group's tokens (at most group_size − 1) are added outside the budget.
+ */
+function qsaExplain(f) {
+  const u = (x) => x ?? "?";
+  return `Each of these attention layers has a small indexer that picks the keys each query may attend to. index_qk_proj gives each token ${u(f.indexerHeads)} query heads and ${u(f.indexerKvHeads)} key of ${u(f.indexerHeadDim)} dims. `
+    + "The query heads are RMS-normalised and rotated (RoPE) at the token's position. "
+    + `Keys are taken in groups of ${u(f.blockSize)} tokens: each group's keys are averaged, then RMS-normalised and rotated at the group's first position. `
+    + `A group's score is ReLU(q·k) summed over the ${u(f.indexerHeads)} query heads, divided by √${u(f.indexerHeadDim)}. `
+    + `Only complete groups compete: the top ${u(f.budgetBlocks)} (${u(f.tokenBudget)} tokens) are kept. `
+    + `The tokens of the unfinished group, at most ${f.blockSize ? f.blockSize - 1 : "?"}, are added outside the budget. Attention then reads the selected tokens only.`;
+}
+
 const sparseAttention = entry("sparse_attention", [
   {
-    name: "Qwen Sparse Attention (QSA)", short: "QSA",
-    refs: { qwen4_moe: `${QWEN4} (Qwen4MoeTextQSAIndexer; config docstring of indexer_budget and indexer_compress_ratio)` },
+    name: "Qwen Sparse Attention (QSA)", short: "QSA", refs: QSA_REFS,
     match(c) {
       const proj = c.firstShape(/(^|\.)self_attn\.indexer\.index_qk_proj\.weight$/);
       if (!proj) return null;
-      const headDim = first(c.cfg("indexer_head_dim"), c.firstShape(/indexer\.q_layernorm\.weight$/)?.[0]);
-      const kvHeads = first(c.cfg("indexer_kv_heads")) ?? 1;
-      const budget = first(c.cfg("indexer_budget"));
-      const block = first(c.cfg("indexer_compress_ratio"));
-      return {
-        layers: c.layersWith(INDEXER),
-        facts: {
-          tokenBudget: budget, blockSize: block, budgetBlocks: budget && block ? Math.floor(budget / block) : null,
-          indexerHeads: first(c.cfg("indexer_n_heads"), headDim ? proj[0] / headDim - kvHeads : null), indexerKvHeads: kvHeads, indexerHeadDim: headDim,
-        },
-        keys: ["indexer_budget", "indexer_compress_ratio", "indexer_n_heads", "indexer_kv_heads", "indexer_head_dim"],
-        tensors: [INDEXER],
-      };
+      return { layers: c.layersWith(INDEXER), facts: qsaFacts(c, proj), keys: QSA_KEYS, tensors: [INDEXER] };
     },
-    /**
-     * Qwen4MoeTextQSAIndexer.forward: q is RMS-normed and rotated at its token's position; keys are mean-pooled per group of
-     * indexer_compress_ratio, then RMS-normed and rotated at the group's first position; scores are ReLU(q·k) summed over heads / √d.
-     * select_compression_indices: only complete groups compete for indexer_budget // group_size picks, and with include_tail the
-     * unfinished group's tokens (at most group_size − 1) are added outside the budget.
-     */
-    explain: (f) => {
-      const u = (x) => x ?? "?";
-      return `A small indexer in each full-attention layer picks the keys each query may attend to. index_qk_proj gives each token ${u(f.indexerHeads)} query heads and ${u(f.indexerKvHeads)} key of ${u(f.indexerHeadDim)} dims. `
-        + "The query heads are RMS-normalised and rotated (RoPE) at the token's position. "
-        + `Keys are taken in groups of ${u(f.blockSize)} tokens: each group's keys are averaged, then RMS-normalised and rotated at the group's first position. `
-        + `A group's score is ReLU(q·k) summed over the ${u(f.indexerHeads)} query heads, divided by √${u(f.indexerHeadDim)}. `
-        + `Only complete groups compete: the top ${u(f.budgetBlocks)} (${u(f.tokenBudget)} tokens) are kept. `
-        + `The tokens of the unfinished group, at most ${f.blockSize ? f.blockSize - 1 : "?"}, are added outside the budget. Attention then reads the selected tokens only.`;
+    explain: qsaExplain,
+  },
+  {
+    // configuration_qwen4_moe.py: indexer_n_heads "enables QSA on full-attention layers", __post_init__ renames every full_attention
+    // entry to indexed_attention, and validate_architecture allows no other kind beside linear_attention. indexer_compress_ratio
+    // (the indexer's key groups) is QSA's own key, so the config names it on every layer that is not linear without tensors.
+    name: "Qwen Sparse Attention (QSA)", short: "QSA", refs: QSA_REFS,
+    match(c) {
+      const layers = c.layerTypes.flatMap((t, i) => (t !== "linear_attention" ? [i] : []));
+      if (num(c.cfg("indexer_n_heads")) === null || num(c.cfg("indexer_compress_ratio")) === null || !layers.length) return null;
+      return { layers, facts: qsaFacts(c, null), keys: QSA_KEYS };
     },
+    explain: qsaExplain,
   },
   {
     name: "DeepSeek Sparse Attention (DSA)", short: "DSA",

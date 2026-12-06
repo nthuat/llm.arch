@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildArch } from "./arch.js";
 import { candidatesOf, cardOf, compactParams, dedupeByType, specialOf, summaryOf } from "./trending.js";
+import { archOf as fixtureArch, sourceOf } from "../fixtures/models.js";
+
+const qwen4Bare = fixtureArch("Qwen__Qwen4-35B-A3B", { configOnly: true });
 
 // Trimmed from the live API response of 2026-12-05: one entry per reason a model is kept or dropped.
 const model = (id, extra = {}) => ({
@@ -98,6 +101,11 @@ describe("summaryOf", () => {
   });
   it("keeps the full label when the attention names alone would collide", () => {
     assert.deepEqual(texts({ designs: [design("GQA → Dense FFN", 3), design("GQA → MoE", 37)] }), ["GQA → Dense FFN ×3", "GQA → MoE ×37"]);
+  });
+  it("calls Qwen4's softmax layers QSA on its start card, read from the config alone as the start page reads it", () => {
+    const { config } = sourceOf("Qwen__Qwen4-35B-A3B");
+    const card = cardOf(candidate("Qwen/Qwen4-35B-A3B"), qwen4Bare, 1, config.model_type);
+    assert.deepEqual(texts(card), ["Gated DeltaNet ×30", "QSA ×10"]);
   });
   it("carries each design's attention type for its swatch", () => {
     const parts = summaryOf({ designs: [design("Gated DeltaNet → MoE", 30, "linear_attention"), design("QSA → MoE", 10)] });
