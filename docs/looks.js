@@ -1,6 +1,6 @@
 // Pure: how each detected mechanism shows in the figure. One registry, so a new mechanism is one entry and no branch anywhere else.
 import { fmtInt, fmtParams, normKind } from "./arch.js";
-import { formatLayers } from "./mechanisms.js";
+import { formatLayers, gdnGate, gdnShare } from "./mechanisms.js";
 
 const n = fmtInt;
 /** A count with its thousands separators; a width the checkpoint gives as text, such as "48 or 72", is left as it is. */
@@ -59,9 +59,18 @@ export const LOOKS = {
       return have(f, "topK") ? { key: m.short, text: `Each query reads only its top [${n(f.topK)}] earlier tokens, picked by a small indexer.` } : null;
     },
   },
+  // The forward pass of Qwen4MoeTextGatedDeltaNet and Qwen3NextGatedDeltaNet beside the state: the norms on q and k, the decay and write, the gated output norm.
   gated_deltanet: {
     inset: "state",
-    fact: (m) => (have(m.facts, "vHeads", "qkHeadDim", "vHeadDim") ? stateFact(m.facts.vHeads, m.facts.qkHeadDim, m.facts.vHeadDim) : null),
+    fact: (m) => {
+      const f = m.facts;
+      return [
+        have(f, "vHeads", "qkHeadDim", "vHeadDim") ? stateFact(f.vHeads, f.qkHeadDim, f.vHeadDim) : null,
+        { key: "Q, K", text: `L2-normalised, q scaled by 1/√[${f.qkHeadDim ?? "?"}]; each q/k head serves [${gdnShare(f)}] v heads.` },
+        { key: "DECAY", text: "Each token the state decays by exp(−exp(A_log)·softplus(a + dt_bias)), and sigmoid(b) sets how much of v − Sᵀk is written." },
+        { key: "NORM", text: `The output is RMS-normed per head, times ${gdnGate(f)}(z), before out_proj.` },
+      ].filter(Boolean);
+    },
   },
   kimi_delta_attention: {
     inset: "state",

@@ -127,10 +127,11 @@ describe("gated_deltanet and kimi_delta_attention", () => {
     const { explain } = only(detect(config, layers(4, gdn)), "gated_deltanet");
     assert.match(explain, /the state is first multiplied by exp\(−exp\(A_log\)·softplus\(a \+ dt_bias\)\), a decay between 0 and 1\./);
     assert.doesNotMatch(explain, /exp\(A_log\) times softplus/);
-    assert.match(explain, /q and k are L2-normalised and q is scaled by 1\/√16\./);
+    assert.match(explain, /q and k are L2-normalised and q is scaled by 1\/√16; each q\/k head serves 4 value heads\./, "repeat_interleave(num_v_heads \/\/ num_k_heads)");
     assert.match(explain, /sigmoid\(b\), the write strength, sets how much of the gap between v and the state's read-out for k is written in\./);
     assert.match(explain, /RMS-normalised per head and multiplied by SiLU\(z\)/, "Qwen3NextRMSNormGated gates with SiLU");
-    assert.match(only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "gated_deltanet").explain, /multiplied by sigmoid\(z\)/, "Qwen4 reads output_gate_type");
+    assert.match(only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "gated_deltanet").explain, /multiplied by sigmoid\(z\), a gate also projected from the layer input, before out_proj\.$/, "Qwen4 reads output_gate_type");
+    assert.doesNotMatch(only(archOf("Qwen__Qwen3-Next-80B-A3B-Instruct").mechanisms, "gated_deltanet").explain, /in_proj_z/, "Qwen3-Next's z comes out of in_proj_qkvz");
   });
   it("does not fire on the same tensor names under self_attn, which is Kimi Delta Attention", () => {
     const kda = (i) => ({

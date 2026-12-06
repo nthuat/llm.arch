@@ -303,6 +303,44 @@ describe("rotary embeddings", () => {
   });
 });
 
+describe("a Gated DeltaNet layer, as Qwen4MoeTextGatedDeltaNet.forward and torch_recurrent_gated_delta_rule run it", () => {
+  const qwen4 = { arch: archOf("Qwen__Qwen4-35B-A3B"), config: sourceOf("Qwen__Qwen4-35B-A3B").config };
+  const next = { arch: archOf("Qwen__Qwen3-Next-80B-A3B-Instruct"), config: sourceOf("Qwen__Qwen3-Next-80B-A3B-Instruct").config };
+  const line = (o) => `${o.label}: ${o.from} → ${o.to}`;
+  it("lists the conv with SiLU, the norms on q and k, the decay and write rate, then the delta rule", () => {
+    for (const model of [qwen4, next]) {
+      const state = byId(journey(model, 0), "state");
+      assert.deepEqual(state.ops.map(line), [
+        "conv + SiLU: q, k, v [8192] → same, each channel convolved over its last 4 inputs",
+        "L2 norm, 1/√128: q, k [16 × 128] → unit length, q × 1/√128, each serving 2 v heads",
+        "decay, write rate: a, b [32] → g = −exp(A_log)·softplus(a + dt_bias), β = sigmoid(b)",
+        "delta rule: S [32 × 128 × 128] + k, v, q → S' [32 × 128 × 128], o [4096]",
+      ], model.arch.repo);
+    }
+  });
+  it("counts 7 FLOPs per state value (decay, read, write, output) and the conv, as an estimate", () => {
+    const state = byId(journey(qwen4, 0), "state");
+    assert.equal(state.flops, 7 * 32 * 128 * 128 + 2 * 8192 * 4);
+    assert.equal(state.approx, true);
+    assert.match(state.note, /7 FLOPs per state value/);
+  });
+  it("runs the gated RMSNorm before the output matrix, and names that matrix out_proj", () => {
+    const qOut = byId(journey(qwen4, 0), "o_proj");
+    assert.equal(qOut.title, "Gated output norm and projection");
+    assert.deepEqual(qOut.ops.map(line), ["gated RMSNorm: o [32 × 128], z [4096] → o [4096] = RMSNorm(o) per head × sigmoid(z)", "out_proj: o [4096] → x [2048]"]);
+    assert.match(qOut.note, /^First each 128-wide head of o is RMS-normalised, scaled by the norm's weights and multiplied by sigmoid\(z\)\. Then out_proj reads 16 MiB/);
+    assert.equal(byId(journey(next, 0), "o_proj").ops[0].to, "o [4096] = RMSNorm(o) per head × SiLU(z)", "Qwen3NextRMSNormGated gates with SiLU");
+  });
+  it("leaves the softmax layers' output step and a linear attention whose code was not read as they were", () => {
+    assert.deepEqual(byId(journey(qwen4, 3), "o_proj").ops.map((o) => o.label), ["output gate", "o_proj"]);
+    assert.equal(byId(journey(qwen4, 3), "o_proj").title, "Output projection");
+    const solar = { arch: archOf("upstage__Solar-Open2-250B"), config: sourceOf("upstage__Solar-Open2-250B").config };
+    assert.deepEqual(byId(journey(solar, 1), "state").ops.map((o) => o.label), ["state"], "Kimi Delta Attention");
+    assert.deepEqual(byId(journey(solar, 1), "o_proj").ops.map((o) => o.label), ["o_proj"]);
+    assert.equal(byId(journey(solar, 1), "state").flops, 4 * 64 * 128 * 128);
+  });
+});
+
 describe("n-gram embedding at the start of a layer (Qwen4 layer 1)", () => {
   const qwen4 = { arch: archOf("Qwen__Qwen4-35B-A3B"), config: sourceOf("Qwen__Qwen4-35B-A3B").config };
   const steps = journey(qwen4, 1);

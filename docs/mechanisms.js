@@ -185,10 +185,15 @@ const gdnFacts = (c, aLog, conv) => ({
  * L2-normalised (use_qk_l2norm_in_kernel) and q scaled by 1/√d_k; beta = sigmoid(b) scales the delta-rule write; the output norm gates with
  * output_gate_type or hidden_act in Qwen4 and with SiLU in Qwen3-Next, whose config has no output_gate_type.
  */
+/** The output norm's gate, as Qwen4 (output_gate_type, else hidden_act) and Qwen3-Next (always SiLU) run it. */
+export const gdnGate = (f) => (!f.outputGateActivation || f.outputGateActivation === "silu" ? "SiLU" : f.outputGateActivation);
+/** How many value heads each q/k head serves (repeat_interleave(num_v_heads // num_k_heads)), or "?". */
+export const gdnShare = (f) => (f.qkHeads && f.vHeads ? f.vHeads / f.qkHeads : "?");
+
 const gdnExplain = (f) => `Linear attention: a causal depthwise convolution (kernel ${f.convKernel ?? "?"}) with SiLU mixes neighbouring tokens in q, k and v, then a gated delta rule updates a fixed-size recurrent state per value head, so the layer keeps no growing KV cache. `
-  + `q and k are L2-normalised and q is scaled by 1/√${f.qkHeadDim ?? "?"}. Each token, the state is first multiplied by exp(−exp(A_log)·softplus(a + dt_bias)), a decay between 0 and 1. `
+  + `q and k are L2-normalised and q is scaled by 1/√${f.qkHeadDim ?? "?"}; each q/k head serves ${gdnShare(f)} value heads. Each token, the state is first multiplied by exp(−exp(A_log)·softplus(a + dt_bias)), a decay between 0 and 1. `
   + "Then sigmoid(b), the write strength, sets how much of the gap between v and the state's read-out for k is written in. a and b are projected from the layer input. "
-  + `The output is RMS-normalised per head and multiplied by ${!f.outputGateActivation || f.outputGateActivation === "silu" ? "SiLU" : f.outputGateActivation}(z) (in_proj_z) before out_proj.`;
+  + `The output is RMS-normalised per head and multiplied by ${gdnGate(f)}(z), a gate also projected from the layer input, before out_proj.`;
 
 const gatedDeltaNet = entry("gated_deltanet", [
   {

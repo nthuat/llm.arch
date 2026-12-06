@@ -208,12 +208,15 @@ function scan(scene, qFrom) {
   ].join("");
 }
 
+/** The recurrent state, with the operations that prepare its inputs (a Gated DeltaNet's conv, norms and gates) written on the wire into it. */
 function recurrentState(scene, from) {
   const state = scene.state("state");
-  const op = scene.step("state").ops[0];
+  const { ops } = scene.step("state");
+  const op = ops.at(-1);
   const t = tone(state);
   return [
     wire(`M${SPINE},${from} V338`, state),
+    ...ops.slice(0, -1).map((o, i) => label(SPINE + 8, 366 + i * 13, o.label, state, { max: 30 })),
     rect(75, 264, 250, 72, state, { rx: 10 }),
     text(SPINE, 284, "recurrent state S", { size: 10.5, anchor: "middle", color: t.ink, weight: "bold", mono: false }),
     label(SPINE, 303, op?.from, state, { anchor: "middle", max: 42 }),
@@ -233,7 +236,10 @@ function attnScene(scene, { layerIndex, pos }) {
   const { xs, body } = projections(proj, scene.state(proj.id), direct);
   const top = direct ? 443 : 414;
   const parts = [body];
-  if (!direct) parts.push(...xs.map((x) => wire(`M${f1(x)},443 V414`, scene.state(proj.id), { arrow: false })));
+  // z (in_proj_z, or the z part of in_proj_qkvz) skips a linear layer's state: it goes around it to the gated norm before the output matrix.
+  const zAt = linear && scene.step("o_proj")?.ops.some((o) => /\(z\)$/.test(o.to)) ? proj.ops.findIndex((o) => /_\w*z$/.test(o.label)) : -1;
+  const onlyZ = zAt >= 0 && /_z$/.test(proj.ops[zAt].label);
+  if (!direct) parts.push(...xs.map((x, i) => (onlyZ && i === zAt ? "" : wire(`M${f1(x)},443 V414`, scene.state(proj.id), { arrow: false }))));
 
   if (cached) {
     const [qx, kx] = direct ? [60, 190] : [60, 270];
@@ -258,8 +264,14 @@ function attnScene(scene, { layerIndex, pos }) {
       wire(`M267,209 V186 H${SPINE} V174`, scene.state("o_proj") ?? "pending"),
     );
   } else {
-    if (xs.length > 1) parts.push(wire(`M${f1(xs[0])},414 H${f1(xs.at(-1))}`, scene.state(proj.id), { arrow: false }));
-    parts.push(recurrentState(scene, xs.length > 1 ? 414 : 443), wire(`M${SPINE},264 V174`, scene.state("o_proj") ?? "pending"));
+    const bus = xs.filter((_, i) => !(onlyZ && i === zAt));
+    if (bus.length > 1) parts.push(wire(`M${f1(bus[0])},414 H${f1(bus.at(-1))}`, scene.state(proj.id), { arrow: false }));
+    parts.push(recurrentState(scene, bus.length > 1 ? 414 : 443), wire(`M${SPINE},264 V174`, scene.state("o_proj") ?? "pending"));
+    if (zAt >= 0) {
+      const z = scene.state("o_proj") === "active" ? "active" : scene.state(proj.id);
+      const x = f1(xs[zAt]);
+      parts.push(wire(`${onlyZ ? `M${x},443 V420` : `M${x},420`} H390 V160 H262`, z), label(384, 232, onlyZ ? `z ${proj.ops[zAt].to}` : "z", z, { anchor: "end", max: 12 }));
+    }
   }
 
   const out = scene.step("o_proj");

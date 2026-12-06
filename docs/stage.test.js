@@ -115,6 +115,36 @@ describe("step-through picture of a layer with the n-gram input (Qwen4 layer 1)"
   });
 });
 
+describe("step-through picture of a Gated DeltaNet layer (Qwen4 layer 0, Qwen3-Next layer 0)", () => {
+  const picture = (id, stepId) => {
+    const arch = archOf(id);
+    const steps = stepsFor(arch, sourceOf(id).config, 0, { position: 10 });
+    return renderStepSvg(arch, { layer: 0, steps, idx: steps.findIndex((s) => s.id === stepId), pos: 10, compact: true });
+  };
+  const wires = (svg) => [...svg.matchAll(/<path class="wire[^"]*" d="([^"]+)"/g)].map((m) => m[1]);
+  const boxX = (svg, name) => Number(new RegExp(`<text x="([\\d.]+)"[^>]*>${name}</text>`).exec(svg)[1]);
+  it("sends z around the recurrent state into the gated norm before out_proj, not into the state (self.norm(core_attn_out, z))", () => {
+    const svg = picture("Qwen__Qwen4-35B-A3B", "o_proj");
+    const fromZ = wires(svg).filter((d) => d.startsWith(`M${boxX(svg, "in_proj_z")},443`));
+    assert.equal(fromZ.length, 1, "one wire leaves in_proj_z");
+    assert.doesNotMatch(fromZ[0], /V414/, "it does not join the wires into the state");
+    assert.ok(wires(svg).some((d) => d.startsWith(`M${boxX(svg, "in_proj_qkv")},443 V414`)), "q, k and v still go to the state");
+    assert.match(svg, />z \[4096\]</);
+    assert.match(svg, />gated RMSNorm ×</);
+    assert.match(svg, />out_proj</);
+  });
+  it("branches z off in_proj_qkvz where one matrix makes q, k, v and z (Qwen3-Next)", () => {
+    const svg = picture("Qwen__Qwen3-Next-80B-A3B-Instruct", "o_proj");
+    const x = boxX(svg, "in_proj_qkvz");
+    assert.ok(wires(svg).some((d) => d.startsWith(`M${x},443 V414`)), "q, k and v go to the state");
+    assert.ok(wires(svg).some((d) => d.startsWith(`M${x},420 H390`)), "z leaves the same matrix for the gate");
+  });
+  it("writes the conv, the norms on q and k and the gates on the wire into the state, and the delta rule in it", () => {
+    const svg = picture("Qwen__Qwen4-35B-A3B", "state");
+    for (const s of ["conv + SiLU", "L2 norm, 1/√128", "decay, write rate", "S [32 × 128 × 128] + k, v, q"]) assert.ok(svg.includes(`>${s}<`), s);
+  });
+});
+
 describe("feed-forward step", () => {
   const ffnPicture = (id) => {
     const arch = archOf(id);

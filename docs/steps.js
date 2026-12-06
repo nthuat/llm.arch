@@ -2,6 +2,7 @@
 // Flow registries pick the step builders per layer, so the UI never branches on attention or MLP kind.
 import { DEFAULT_BYTES, PARTS, addInputs, fmtBytes, fmtInt, fmtParams, gatedFfn, isRouted, normKind, readOut, trim } from "./arch.js";
 import { blockAt, mechanismAt } from "./looks.js";
+import { gdnGate, gdnShare } from "./mechanisms.js";
 
 export const DEFAULT_POSITION = 4096;
 const KV_BYTES = 2; // KV cache and recurrent state, assumed bf16 at runtime
@@ -237,16 +238,44 @@ function linearProjStep(ctx) {
   });
 }
 
+/** The Gated DeltaNet at this layer, the linear attention whose code was read (Qwen4, Qwen3-Next); null for any other. */
+const gdnOf = (ctx) => (ctx.flow === "linear" ? mechanismAt(ctx.arch, ctx.layer.index, "gated_deltanet") : null);
+
+/**
+ * Qwen4MoeTextGatedDeltaNet.forward up to the state: the causal conv with SiLU over q, k and v, g and beta from a and b, then
+ * torch_recurrent_gated_delta_rule: q and k L2-normalised and repeated over the v heads they serve, q / √d_k, and per state value one
+ * multiply for the decay, two for the read Sᵀk, two for the write k ⊗ delta and two for the output Sᵀq.
+ */
+function gdnStateOps(f, heads, kd, vd) {
+  const u = (x) => x ?? "?";
+  const qk = f.qkHeads;
+  const share = gdnShare(f);
+  const width = qk ? 2 * qk * kd + heads * vd : null;
+  return {
+    ops: [
+      { label: "conv + SiLU", from: `q, k, v [${u(width)}]`, to: `same, each channel convolved over its last ${u(f.convKernel)} inputs` },
+      { label: "L2 norm, 1/√" + kd, from: `q, k [${u(qk)} × ${kd}]`, to: `unit length, q × 1/√${kd}, each serving ${share} v heads` },
+      { label: "decay, write rate", from: `a, b [${heads}]`, to: "g = −exp(A_log)·softplus(a + dt_bias), β = sigmoid(b)" },
+      { label: "delta rule", from: `S [${heads} × ${kd} × ${vd}] + k, v, q`, to: `S' [${heads} × ${kd} × ${vd}], o [${heads * vd}]` },
+    ],
+    convFlops: width && f.convKernel ? 2 * width * f.convKernel : 0,
+    words: `A causal conv (kernel ${u(f.convKernel)}) with SiLU mixes each q, k and v channel over its last ${u(f.convKernel)} inputs. q and k are L2-normalised, q is scaled by 1/√${kd}, and each q/k head serves ${share} v heads. `
+      + "Each token the state S is multiplied by exp(g), β·(v − Sᵀk) is written along k, and o = Sᵀq is read out: 7 FLOPs per state value. ",
+  };
+}
+
 function stateStep(ctx) {
   const { config, arch } = ctx;
   const heads = config.linear_num_value_heads ?? arch.dims.heads;
   const kd = config.linear_key_head_dim ?? arch.dims.headDim;
   const vd = config.linear_value_head_dim ?? arch.dims.headDim;
   const elems = heads * kd * vd;
+  const gdn = gdnOf(ctx);
+  const rule = gdn ? gdnStateOps(gdn.facts, heads, kd, vd) : null;
   return step({
-    id: "state", part: "attn", title: "Recurrent state update", approx: true, flops: 4 * elems, bytesRead: elems * KV_BYTES,
-    ops: [{ label: "state", from: `S [${heads} × ${kd} × ${vd}] + k, v, q`, to: `S' [${heads} × ${kd} × ${vd}], o [${heads * vd}]` }],
-    note: `Keeps a fixed ${fmtBytes(elems * KV_BYTES)} state per layer at 2 bytes per value, read and rewritten every token. It does not grow with position, so this layer appends nothing to the KV cache. FLOPs are an estimate.`,
+    id: "state", part: "attn", title: "Recurrent state update", approx: true, flops: rule ? 7 * elems + rule.convFlops : 4 * elems, bytesRead: elems * KV_BYTES,
+    ops: rule?.ops ?? [{ label: "state", from: `S [${heads} × ${kd} × ${vd}] + k, v, q`, to: `S' [${heads} × ${kd} × ${vd}], o [${heads * vd}]` }],
+    note: `${rule?.words ?? ""}Keeps a fixed ${fmtBytes(elems * KV_BYTES)} state per layer at 2 bytes per value, read and rewritten every token. It does not grow with position, so this layer appends nothing to the KV cache. FLOPs are an estimate.`,
   });
 }
 
@@ -302,15 +331,23 @@ function attendMlaStep(ctx) {
 
 function outProjStep(ctx) {
   const { hidden: h, qHeads, attnOut } = ctx;
-  const width = ctx.flow === "linear" ? null : qHeads * ctx.arch.dims.vHeadDim;
+  const { linear_num_value_heads: lvh, linear_value_head_dim: lvd } = ctx.config;
+  const width = ctx.flow === "linear" ? (lvh && lvd ? lvh * lvd : null) : qHeads * ctx.arch.dims.vHeadDim;
   const w = weights(attnOut, width ? width * h : 0);
   const [, inn] = firstShape(attnOut, /./) ?? [];
   const from = vec("o", inn ?? width ?? h);
+  const gdn = gdnOf(ctx);
   const gate = ctx.gated ? [{ label: "output gate", from: `${from} × sigmoid(gate)`, to: from }] : [];
+  // A linear layer's matrix keeps its own name (out_proj in a Gated DeltaNet), and the GDN's gated RMSNorm (self.norm(core_attn_out, z)) runs first.
+  const name = ctx.flow === "linear" ? (attnOut[0]?.pattern.match(/(\w+)\.weight$/)?.[1] ?? (gdn ? "out_proj" : "o_proj")) : "o_proj";
+  const vd = lvd ?? ctx.arch.dims.headDim;
+  const o = inn ?? width;
+  const norm = gdn ? [{ label: "gated RMSNorm", from: `o [${o ? o / vd : "?"} × ${vd}], z [${o ?? "?"}]`, to: `${from} = RMSNorm(o) per head × ${gdnGate(gdn.facts)}(z)` }] : [];
+  const normWords = gdn ? `First each ${fmtInt(vd)}-wide head of o is RMS-normalised, scaled by the norm's weights and multiplied by ${gdnGate(gdn.facts)}(z). Then ${name} reads` : "Reads";
   return step({
-    id: "o_proj", part: "attn", title: "Output projection", ...matmul(w),
-    ops: [...gate, { label: "o_proj", from, to: vec("x", h) }],
-    note: `Reads ${fmtBytes(w.bytes)} to mix the heads back to the hidden size of ${fmtInt(h)}.`,
+    id: "o_proj", part: "attn", title: gdn ? "Gated output norm and projection" : "Output projection", ...matmul(w),
+    ops: [...gate, ...norm, { label: name, from, to: vec("x", h) }],
+    note: `${normWords} ${fmtBytes(w.bytes)} to mix the heads back to the hidden size of ${fmtInt(h)}.`,
   });
 }
 

@@ -24,6 +24,15 @@ describe("the attention panel", () => {
     assert.match(text, /o_proj \| 4,096 → 2,048/);
   });
 
+  it("says what a Gated DeltaNet does to q and k, to the state and to its output, beside the state", () => {
+    const qwen4Gdn = flat(draw(qwen4, 0, "attn"));
+    assert.match(qwen4Gdn, /Q, K L2-normalised, q scaled by 1\/√128; each q\/k head serves 2 v heads\./);
+    assert.match(qwen4Gdn, /DECAY Each token the state decays by exp\(−exp\(A_log\)·softplus\(a \+ dt_bias\)\), and sigmoid\(b\) sets how much of v − Sᵀk is written\./);
+    assert.match(qwen4Gdn, /NORM The output is RMS-normed per head, times sigmoid\(z\), before out_proj\./);
+    assert.match(flat(draw(archOf("Qwen__Qwen3-Next-80B-A3B-Instruct"), 0, "attn")), /NORM The output is RMS-normed per head, times SiLU\(z\), before out_proj\./);
+    assert.doesNotMatch(flat(draw(archOf("upstage__Solar-Open2-250B"), 1, "attn")), /DECAY|NORM/, "Kimi Delta Attention's code was not read for these");
+  });
+
   it("draws the sparse-attention mask on a QSA layer and the fixed state on a linear layer, and not the other's", () => {
     const full = words(draw(qwen4, 3, "attn"));
     assert.match(full, /KEYS →/);

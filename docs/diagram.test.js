@@ -37,7 +37,8 @@ describe("the figure", () => {
           }
           for (const p of rects.panels) assert.ok(p.needs <= p.w - 44, `${label}: ${p.id} needs ${p.needs}`);
           assert.ok(rects.stack.x + rects.stack.w <= rects.panels[0].x - 60, `${label}: room for the connectors`);
-          assert.ok(h <= (rects.panels.length > 3 ? 2300 : 1600), `${label}: height ${h}`);
+          // Qwen4's Gated DeltaNet panel spells out the norms on q and k, the decay and the gated output norm, so its layers run taller.
+          assert.ok(h <= (rects.panels.length > 3 ? 2350 : 1700), `${label}: height ${h}`);
         }
       });
     }
