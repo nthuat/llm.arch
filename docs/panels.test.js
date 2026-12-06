@@ -165,7 +165,8 @@ describe("the n-gram embedding panel", () => {
   it("says what is looked up, from the config's n-gram size, heads and width", () => {
     const text = flat(draw(qwen4, 1, "ngram"));
     assert.match(text, /Embedding added in layer 1/);
-    assert.match(text, /hash of itself and the 1–2 tokens before it/);
+    assert.match(text, /Each token and the 1–2 before it are hashed and looked up; a projection of the vector, gated per stream, is added to every residual stream as this layer starts\./, "value_proj(e) is gated, not e");
+    assert.doesNotMatch(text, /the vector found is added/);
     assert.match(text, /2–3-grams × 8 heads = 16 lookups · 2,048-wide vector/);
     assert.match(text, /Each head picks one row of 128 values from the table/);
   });

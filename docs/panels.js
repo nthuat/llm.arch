@@ -454,7 +454,7 @@ function ngramPanel(arch, layer, T, hit) {
   const grams = Number.isInteger(f.ngramSize) ? `2–${f.ngramSize}-grams` : "n-grams";
   return frame(T, "ngram", {
     color, kicker: "N-GRAM", title: `Embedding added in layer ${layer.index}`,
-    lead: `Each token is looked up as a hash of itself and the ${Number.isInteger(f.ngramSize) ? `[1–${f.ngramSize - 1}]` : "few"} tokens before it, and the vector found is added to every residual stream at the start of this layer.`,
+    lead: `Each token and the ${Number.isInteger(f.ngramSize) ? `[1–${f.ngramSize - 1}]` : "few"} before it are hashed and looked up; a projection of the vector, gated per stream, is added to every residual stream as this layer starts.`,
     right: params ? `[${fmtParams(params)}] params` : null,
     sub: `${grams} × ${u(f.hashHeadsPerOrder)} heads${lookups ? ` = ${lookups} lookups` : ""} · ${Number.isInteger(f.embedDim) ? n(f.embedDim) : "?"}-wide vector`,
     rows, note: glyphs?.note,

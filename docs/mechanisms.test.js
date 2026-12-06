@@ -266,7 +266,12 @@ describe("ngram_embedding", () => {
   });
   it("explains that the gated value is added with a conv of its normed copy, as Qwen4MoeTextPLELayer.forward does", () => {
     const { explain } = only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "ngram_embedding");
-    assert.match(explain, /In the layer that has this module, the vector is gated against every residual branch, and the gated value plus a dilated depthwise convolution of its RMS-normalised copy is added to the branches\./);
+    assert.match(explain, /In the layer that has this module, a projection of the vector \(value_proj\) is gated per residual branch by how well that branch matches its own key, made from the vector by key_proj, and the gated value plus a dilated depthwise convolution of its RMS-normalised copy is added to the branches\./);
+    assert.doesNotMatch(explain, /the vector is gated/);
+  });
+  it("says the n-gram window restarts after an end-of-sequence token, as _shift_right_ignore_eos does", () => {
+    const { explain } = only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "ngram_embedding");
+    assert.match(explain, /The window restarts after each end-of-sequence token: an earlier token across it, or before the text starts, reads as EOS\./);
   });
   it("is absent without n-gram tables", () => assert.equal(only(detect({ ngram_size: 3 }, layers(4)), "ngram_embedding"), undefined));
   it("leaves tables with no module to a mechanism of their own, so the two never both show", () => {

@@ -536,7 +536,7 @@ function ngramStep(ctx) {
       { label: "norm_conv, conv, add back", from: `v [${all}]`, to: `out [${all}] = v + SiLU(conv(RMSNorm(v)))` },
       { label: "add to the streams", from: `x [${all}] + out [${all}]`, to: `x [${all}]` },
     ],
-    note: `Reads ${lookups ? `${lookups} table rows` : "its table rows"}${row ? ` (${fmtBytes(row)})` : ""} at the hashed positions, so the ${f.tableParams ? `${fmtParams(f.tableParams)} values of the ` : ""}table cost nothing beyond those rows. Then it reads ${fmtInt(w.params)} weights (${fmtBytes(w.bytes)}) of projections, norms and the conv, gates the value per stream against that stream, and adds the result to ${streams ? `all ${streams}` : "every"} streams before the layer's first norm.`,
+    note: `Reads ${lookups ? `${lookups} table rows` : "its table rows"}${row ? ` (${fmtBytes(row)})` : ""} at the hashed positions, so the ${f.tableParams ? `${fmtParams(f.tableParams)} values of the ` : ""}table cost nothing beyond those rows. Then it reads ${fmtInt(w.params)} weights (${fmtBytes(w.bytes)}) of projections, norms and the conv, gates the value per stream against that stream, and adds the result to ${streams ? `all ${streams}` : "every"} streams before the layer's first norm. Across an end-of-sequence token, or before the text starts, the earlier ids read as EOS.`,
   });
 }
 

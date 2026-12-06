@@ -444,6 +444,7 @@ const hyperConnections = entry("hyper_connections", [
 const NGRAM_QWEN4 = /ple_embedding\.ngram_embedding\.(shard_\d+\.)?weight$/;
 const NGRAM_ANY = /(ngram|n_gram)[a-z_]*(\.shard_\d+)?\.weight$|embed_tokens_per_layer\.weight$|per_layer_[a-z_]*embed[a-z_]*\.weight$/;
 
+// _shift_right_ignore_eos: a context token before the last EOS, or before the text, becomes EOS; Qwen4MoeTextModel.forward pads with EOS too.
 const ngramEmbedding = entry("ngram_embedding", [
   {
     name: "N-gram embedding", short: "N-gram",
@@ -464,7 +465,7 @@ const ngramEmbedding = entry("ngram_embedding", [
         tensors: [NGRAM_QWEN4, /(^|\.)ple\.(key_proj|value_proj)\.weight$/],
       };
     },
-    explain: (f) => `Each token is combined with the previous one or two tokens (n-grams of ${f.ngramOrders ?? "?"} tokens), hashed into ${f.hashHeadsPerOrder ?? "?"} independent table lookups per order, and the looked-up vectors are concatenated. In the layer that has this module, the vector is gated against every residual branch, and the gated value plus a dilated depthwise convolution of its RMS-normalised copy is added to the branches. The config counts layers from 1 (ple_layer_ids), so these tensors sit at zero-based decoder layer index ${f.configLayerIds ? Number(String(f.configLayerIds).split(",")[0]) - 1 : "?"}.`,
+    explain: (f) => `Each token is combined with the previous one or two tokens (n-grams of ${f.ngramOrders ?? "?"} tokens), hashed into ${f.hashHeadsPerOrder ?? "?"} independent table lookups per order, and the looked-up vectors are concatenated. The window restarts after each end-of-sequence token: an earlier token across it, or before the text starts, reads as EOS. In the layer that has this module, a projection of the vector (value_proj) is gated per residual branch by how well that branch matches its own key, made from the vector by key_proj, and the gated value plus a dilated depthwise convolution of its RMS-normalised copy is added to the branches. The config counts layers from 1 (ple_layer_ids), so these tensors sit at zero-based decoder layer index ${f.configLayerIds ? Number(String(f.configLayerIds).split(",")[0]) - 1 : "?"}.`,
   },
 ]);
 

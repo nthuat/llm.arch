@@ -419,7 +419,7 @@ describe("n-gram embedding at the start of a layer (Qwen4 layer 1)", () => {
     assert.equal(ngram.kvBytes, 0);
     assert.match(ngram.note, /16 table rows \(4 KiB\)/);
     assert.match(ngram.note, /20\.48B values of the table/);
-    assert.match(ngram.note, /all 4 streams before the layer's first norm/);
+    assert.match(ngram.note, /all 4 streams before the layer's first norm\. Across an end-of-sequence token, or before the text starts, the earlier ids read as EOS\.$/);
   });
   it("adds the step to the model's totals once, and leaves the other layers' steps alone", () => {
     const all = qwen4.arch.layers.map((layer) => journey(qwen4, layer.index));
