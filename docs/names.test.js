@@ -21,6 +21,13 @@ describe("names", () => {
     assert.deepEqual(kindLegend(plain), [{ type: "full_attention", name: "full attention", count: 28 }]);
   });
 
+  it("names Gated DeltaNet from the config alone, as the start page cards read it, and leaves other linear layers generic", () => {
+    for (const id of ["Qwen__Qwen3-Next-80B-A3B-Instruct", "Qwen__Qwen4-35B-A3B"]) {
+      assert.equal(attnNames(archOf(id, { configOnly: true }), "linear_attention").long, "Gated DeltaNet", id);
+    }
+    assert.equal(attnNames(archOf("upstage__Solar-Open2-250B", { configOnly: true }), "linear_attention").long, "Linear attention");
+  });
+
   it("names StarCoder2's layers sliding-window attention, since its window applies to every layer", () => {
     const starcoder = archOf("bigcode__starcoder2-3b");
     assert.deepEqual(kindLegend(starcoder), [{ type: "sliding_attention", name: "sliding attention", count: 30 }]);

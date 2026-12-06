@@ -64,7 +64,7 @@ python3 arch_svg.py poolside/Laguna-S-2.1 --title "Laguna S 2.1 (118B-A8B)"   # 
 - Step-through reads weight bytes from each tensor's stored dtype, so an FP8 or 4-bit checkpoint reads fewer bytes than bf16. Packed 4- and 8-bit formats (AWQ, GPTQ, compressed-tensors, bitsandbytes, MXFP4) count unpacked parameters, and their scales and zero points count as bytes read but not as parameters. The KV cache is assumed bf16. Step-through models one token at batch size 1 and leaves out sparse-attention indexer keys and activation traffic.
 - Gated models cannot be read yet, because the page has no access-token input.
 - Only the `main` revision is read.
-- The start page cards read `config.json` alone, so they can name a layer more generally than the full page does, for example "Linear attention" where the full page, reading the tensors too, says "Gated DeltaNet". A repo without safetensors headers is drawn from its config too, without the weight matrices.
+- The start page cards read `config.json` alone, so they can name a layer more generally than the full page does, for example "Linear attention" where the full page, reading the tensors too, says "Kimi Delta Attention", or "Full attention" where it says "QSA". A repo without safetensors headers is drawn from its config too, without the weight matrices.
 - A mechanism the page does not detect, such as differential attention, shows up in the tensor tables but is not drawn.
 - A feed-forward block is drawn as gated (SwiGLU-style) even for models with a plain GELU MLP.
 

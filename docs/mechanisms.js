@@ -168,29 +168,46 @@ const partialRope = entry("partial_rope", [{
 const GDN_A_LOG = /(^|\.)linear_attn\.A_log$/;
 const GDN_PROJ = /(^|\.)linear_attn\.in_proj_qkvz?\./;
 
-const gatedDeltaNet = entry("gated_deltanet", [{
-  name: "Gated DeltaNet", short: "GDN",
-  refs: {
-    qwen4_moe: `${QWEN4} (Qwen4MoeTextGatedDeltaNet)`,
-    qwen3_next: `${QWEN3_NEXT} (Qwen3NextGatedDeltaNet)`,
+const GDN_REFS = {
+  qwen4_moe: `${QWEN4} (Qwen4MoeTextGatedDeltaNet)`,
+  qwen3_next: `${QWEN3_NEXT} (Qwen3NextGatedDeltaNet)`,
+};
+const GDN_KEYS = ["linear_num_key_heads", "linear_num_value_heads", "linear_key_head_dim", "linear_value_head_dim", "linear_conv_kernel_dim", "output_gate_type"];
+/** Head counts and sizes from the config, with the value heads and the conv kernel from tensor shapes when it is silent. */
+const gdnFacts = (c, aLog, conv) => ({
+  qkHeads: first(c.cfg("linear_num_key_heads")), vHeads: first(c.cfg("linear_num_value_heads"), aLog?.[0]),
+  qkHeadDim: first(c.cfg("linear_key_head_dim")), vHeadDim: first(c.cfg("linear_value_head_dim")),
+  convKernel: first(c.cfg("linear_conv_kernel_dim"), conv?.[2]),
+  outputGateActivation: typeof c.cfg("output_gate_type") === "string" ? c.cfg("output_gate_type") : null,
+});
+const gdnExplain = (f) => `Linear attention: a causal depthwise convolution (kernel ${f.convKernel ?? "?"}) mixes neighbouring tokens in q, k and v, then a gated delta rule updates a fixed-size recurrent state per head, so the layer keeps no growing KV cache. The decay is exp(A_log) times softplus(a + dt_bias) and the write strength is sigmoid(b), both computed from the layer input. The output passes through an RMSNorm gated by z (in_proj_z) before out_proj.`;
+
+const gatedDeltaNet = entry("gated_deltanet", [
+  {
+    name: "Gated DeltaNet", short: "GDN", refs: GDN_REFS,
+    match(c) {
+      if (!c.has(GDN_PROJ) || !c.has(GDN_A_LOG)) return null;
+      return {
+        layers: c.layersWith(GDN_A_LOG),
+        facts: gdnFacts(c, c.firstShape(GDN_A_LOG), c.firstShape(/(^|\.)linear_attn\.conv1d\.weight$/)),
+        keys: GDN_KEYS,
+        tensors: [GDN_PROJ, GDN_A_LOG, /(^|\.)linear_attn\.dt_bias$/, /(^|\.)linear_attn\.conv1d\.weight$/],
+      };
+    },
+    explain: gdnExplain,
   },
-  match(c) {
-    if (!c.has(GDN_PROJ) || !c.has(GDN_A_LOG)) return null;
-    const conv = c.firstShape(/(^|\.)linear_attn\.conv1d\.weight$/);
-    return {
-      layers: c.layersWith(GDN_A_LOG),
-      facts: {
-        qkHeads: first(c.cfg("linear_num_key_heads")), vHeads: first(c.cfg("linear_num_value_heads"), c.firstShape(GDN_A_LOG)?.[0]),
-        qkHeadDim: first(c.cfg("linear_key_head_dim")), vHeadDim: first(c.cfg("linear_value_head_dim")),
-        convKernel: first(c.cfg("linear_conv_kernel_dim"), conv?.[2]),
-        outputGateActivation: typeof c.cfg("output_gate_type") === "string" ? c.cfg("output_gate_type") : null,
-      },
-      keys: ["linear_num_key_heads", "linear_num_value_heads", "linear_key_head_dim", "linear_value_head_dim", "linear_conv_kernel_dim", "output_gate_type"],
-      tensors: [GDN_PROJ, GDN_A_LOG, /(^|\.)linear_attn\.dt_bias$/, /(^|\.)linear_attn\.conv1d\.weight$/],
-    };
+  {
+    // Every transformers config that defines linear_num_key_heads (qwen3_next, qwen3_5, qwen3_5_moe, qwen4, qwen4_moe, qwen4_exp,
+    // olmo_hybrid, lara_mini) builds its linear-attention layers as a Gated DeltaNet, so the config names it without tensors.
+    name: "Gated DeltaNet", short: "GDN", refs: GDN_REFS,
+    match(c) {
+      const layers = c.layerTypes.flatMap((t, i) => (t === "linear_attention" ? [i] : []));
+      if (num(c.cfg("linear_num_key_heads")) === null || !layers.length) return null;
+      return { layers, facts: gdnFacts(c, null, null), keys: GDN_KEYS };
+    },
+    explain: gdnExplain,
   },
-  explain: (f) => `Linear attention: a causal depthwise convolution (kernel ${f.convKernel ?? "?"}) mixes neighbouring tokens in q, k and v, then a gated delta rule updates a fixed-size recurrent state per head, so the layer keeps no growing KV cache. The decay is exp(A_log) times softplus(a + dt_bias) and the write strength is sigmoid(b), both computed from the layer input. The output passes through an RMSNorm gated by z (in_proj_z) before out_proj.`,
-}]);
+]);
 
 const KDA_TENSORS = /(^|\.)self_attn\.(f_a_proj|g_a_proj|b_proj)\.weight$/;
 const KDA_A_LOG = /(^|\.)self_attn\.A_log$/;

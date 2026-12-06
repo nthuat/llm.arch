@@ -116,6 +116,12 @@ describe("gated_deltanet and kimi_delta_attention", () => {
     assert.equal(m.facts.vHeads, 8);
     assert.equal(m.facts.convKernel, 4);
   });
+  it("fires on the config alone for a repo without tensors, on the linear-attention layers", () => {
+    const m = only(detect({ ...config, full_attention_interval: 4 }, {}), "gated_deltanet");
+    assert.deepEqual(m.layers, [0, 1, 2]);
+    assert.deepEqual(m.facts, { qkHeads: 2, vHeads: 8, qkHeadDim: 16, vHeadDim: 8, convKernel: 4 });
+    assert.deepEqual(m.evidence, ["linear_num_key_heads = 2", "linear_num_value_heads = 8", "linear_key_head_dim = 16", "linear_value_head_dim = 8", "linear_conv_kernel_dim = 4"]);
+  });
   it("does not fire on the same tensor names under self_attn, which is Kimi Delta Attention", () => {
     const kda = (i) => ({
       [`model.layers.${i}.self_attn.b_proj.weight`]: [4, H],
