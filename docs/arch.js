@@ -142,7 +142,7 @@ export const PARTS = {
   },
   embed: {
     label: () => "Token embedding", scope: "global", side: true, bucket: "embedding", // n-gram tables can sit inside layers
-    match: /embed|(^|\.)(wte|tok_embeddings)\./, configKeys: /vocab|embed|ngram|tie_word|pad_token/,
+    match: /embed(?!_out\.)|(^|\.)(wte|tok_embeddings)\./, configKeys: /vocab|embed|ngram|tie_word|pad_token/,
     explain: (arch) => {
       const extra = arch.globals.embed.some((g) => /ngram|shard/.test(g.pattern))
         ? " This checkpoint also has n-gram embedding shards: extra lookup tables keyed on short token sequences."
@@ -152,13 +152,13 @@ export const PARTS = {
   },
   final_norm: {
     label: (arch) => `Final ${normKind(arch)}`, scope: "global", bucket: "core",
-    match: /(^|\.)(norm|final_layernorm|final_norm|ln_f|norm_f)\.(weight|bias)$/,
+    match: /(^|\.)(norm|final_layernorm|final_layer_norm|final_norm|ln_f|norm_f)\.(weight|bias)$/,
     configKeys: /norm_eps|rms_norm|layer_norm|norm_type/,
     explain: (arch) => `The last ${normKind(arch)} before the output projection, so the logits are computed from a normalized hidden vector.`,
   },
   head: {
     label: () => "Linear output layer", scope: "global", bucket: "embedding",
-    match: /(^|\.)(lm_head|output|score)\.(weight|bias)/, configKeys: /vocab|tie_word|logit|lm_head/,
+    match: /(^|\.)(lm_head|embed_out|output|score)\.(weight|bias)/, configKeys: /vocab|tie_word|logit|lm_head/,
     explain: (arch) => {
       const why = arch.globals.head.length > 0
         ? " The config ties it to the embedding table, so the stored copy is not counted again."

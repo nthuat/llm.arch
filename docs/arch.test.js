@@ -93,6 +93,15 @@ describe("mlpType comes from tensor evidence", () => {
 });
 
 describe("part classification", () => {
+  it("reads GPT-NeoX's embed_out as the output head and final_layer_norm as the final norm (Pythia)", () => {
+    const pythia = archOf("EleutherAI__pythia-160m");
+    const patterns = (part) => pythia.globals[part].map((g) => g.pattern);
+    assert.deepEqual(patterns("embed"), ["gpt_neox.embed_in.weight"]);
+    assert.deepEqual(patterns("head"), ["embed_out.weight"]);
+    assert.deepEqual(patterns("final_norm"), ["gpt_neox.final_layer_norm.bias", "gpt_neox.final_layer_norm.weight"]);
+    assert.deepEqual(patterns("other"), []);
+    assert.doesNotMatch(renderSvg(pythia), /· tied/);
+  });
   const shapes = {
     "model.embed_tokens.weight": [100, 64],
     "model.layers.0.input_layernorm.weight": [64],
