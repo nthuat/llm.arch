@@ -330,13 +330,13 @@ function stateStep(ctx) {
   const elems = heads * kd * vd;
   const gdn = gdnOf(ctx);
   const rule = gdn ? gdnStateOps(gdn.facts, heads, kd, vd) : null;
-  // The delta rule runs in float32 (the state is created in the values' fp32 dtype), and a config that says so stores it that way.
-  const fp32 = config.mamba_ssm_dtype === "float32";
-  const per = fp32 ? 4 : KV_BYTES;
+  // Every Gated DeltaNet path keeps the state in float32: torch_recurrent_gated_delta_rule casts its inputs to float32 and builds the state from
+  // them (Qwen4 and Qwen3-Next alike), fla's kernels allocate it as float32, and the cache copies it with zeros_like.
+  const per = gdn ? 4 : KV_BYTES;
   return step({
     id: "state", part: "attn", title: "Recurrent state update", approx: true, flops: rule ? 7 * elems + rule.convFlops : 4 * elems, bytesRead: elems * per,
     ops: rule?.ops ?? [{ label: "state", from: `S [${heads} × ${kd} × ${vd}] + k, v, q`, to: `S' [${heads} × ${kd} × ${vd}], o [${heads * vd}]` }],
-    note: `${rule?.words ?? ""}Keeps a fixed ${fmtBytes(elems * per)} state per layer at ${per} bytes per value${fp32 ? " (the config's mamba_ssm_dtype is float32)" : ""}, read and rewritten every token. It does not grow with position, so this layer appends nothing to the KV cache. FLOPs are an estimate.`,
+    note: `${rule?.words ?? ""}Keeps a fixed ${fmtBytes(elems * per)} state per layer at ${per} bytes per value${gdn ? " (the delta rule keeps it in float32)" : ""}, read and rewritten every token. It does not grow with position, so this layer appends nothing to the KV cache. FLOPs are an estimate.`,
   });
 }
 

@@ -377,11 +377,11 @@ describe("a Gated DeltaNet layer, as Qwen4MoeTextGatedDeltaNet.forward and torch
     assert.equal(state.approx, true);
     assert.match(state.note, /7 FLOPs per state value\. The conv keeps the last 3 inputs of each of its 8,192 channels, 24,576 values\./);
   });
-  it("reads and writes the state at 4 bytes per value where the config's mamba_ssm_dtype is float32, and at 2 where it says nothing", () => {
+  it("reads and writes the state at 4 bytes per value, as the delta rule keeps it in float32 in Qwen4 and Qwen3-Next alike", () => {
     const state = byId(journey(qwen4, 0), "state");
     assert.equal(state.bytesRead, 32 * 128 * 128 * 4);
-    assert.match(state.note, /Keeps a fixed 2 MiB state per layer at 4 bytes per value \(the config's mamba_ssm_dtype is float32\)/);
-    assert.equal(byId(journey(next, 0), "state").bytesRead, 32 * 128 * 128 * 2, "Qwen3-Next's config has no mamba_ssm_dtype");
+    assert.match(state.note, /Keeps a fixed 2 MiB state per layer at 4 bytes per value \(the delta rule keeps it in float32\)/);
+    assert.equal(byId(journey(next, 0), "state").bytesRead, 32 * 128 * 128 * 4, "torch_recurrent_gated_delta_rule casts to float32 without a config key");
   });
   it("runs the gated RMSNorm before the output matrix, and names that matrix out_proj", () => {
     const qOut = byId(journey(qwen4, 0), "o_proj");
