@@ -19,7 +19,8 @@ describe("the attention panel", () => {
   it("names each projection of a grouped-query layer with its real shape", () => {
     const text = words(draw(qwen4, 3, "attn"));
     assert.match(text, /k_proj \| 2,048 → 512 \| 2 heads × 256/);
-    assert.match(text, /q_proj \| gate \| 2,048 → 8,192/);
+    assert.match(text, /q_proj \| 2,048 → 8,192 \| 16 × 512: q then gate/, "each head's query and gate side by side, not a matrix split in two");
+    assert.match(flat(draw(qwen4, 3, "attn")), /GATE The attention output is gated: sigmoid, per channel, 4,096 wide\. The gate comes from the second half of each head&#39;s 512 q_proj outputs\./);
     assert.match(text, /o_proj \| 4,096 → 2,048/);
   });
 

@@ -462,11 +462,12 @@ const outputGate = entry("output_gate", [
       if (!c.has(Q_PROJ) || !c.layersWith(Q_PROJ, isFused).length) return null;
       return {
         layers: c.layersWith(Q_PROJ, isFused),
-        facts: { activation: "sigmoid", granularity: "per channel", gateWidth: wide / 2, gateSource: "second half of q_proj" },
+        facts: { activation: "sigmoid", granularity: "per channel", gateWidth: wide / 2, gateSource: `second half of each head's ${2 * c.dims.headDim} q_proj outputs` },
         keys: ["attn_output_gate"], tensors: [Q_PROJ],
       };
     },
-    explain: (f) => `q_proj is twice as wide as the heads need: its second half (${f.gateWidth} channels) is a gate. After attention, every output channel is multiplied by sigmoid(gate) before o_proj.`,
+    // q_proj(x).view(..., -1, head_dim * 2) then chunk(2, dim=-1): each head's query and gate sit side by side, not in two halves of the matrix.
+    explain: (f, c) => `q_proj is twice as wide as the heads need: each head gets ${2 * c.dims.headDim} outputs, its ${c.dims.headDim}-wide query and then a ${c.dims.headDim}-wide gate (${f.gateWidth.toLocaleString("en-US")} gate channels in all). After attention, every output channel is multiplied by sigmoid(gate) before o_proj.`,
   },
   {
     name: "Attention output gate", short: "Gate",

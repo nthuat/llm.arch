@@ -265,7 +265,7 @@ function attentionPanel(arch, layer, T) {
     : mla ? `${d.heads} heads · q/k ${f.qkNopeHeadDim} + ${f.qkRopeHeadDim} RoPE · v ${f.vHeadDim} · latent ${f.kvLoraRank}`
       : `${d.heads} q · ${d.kvHeads} kv heads × ${d.headDim}`;
 
-  const qGate = gate?.facts.gateSource === "second half of q_proj";
+  const qGate = /q_proj outputs$/.test(gate?.facts.gateSource ?? "");
   const sparse = mech("sparse_attention")?.facts ?? {};
   const u = (x) => x ?? "?";
   const query = `${d.heads} × ${Number.isInteger(f.qkNopeHeadDim + f.qkRopeHeadDim) ? f.qkNopeHeadDim + f.qkRopeHeadDim : "?"}`;
@@ -275,7 +275,8 @@ function attentionPanel(arch, layer, T) {
   // A delta-rule layer has the same number of heads on q, k and v, which its own facts give; the config's kv count is for the softmax layers.
   const perHead = (count) => (state && f.heads ? `${f.heads} heads × ${f.headDim}` : `${count} heads × ${d.headDim}`);
   const roles = {
-    q_proj: { role: qGate ? `${d.heads} × ${d.headDim} q, then gate` : perHead(d.heads), split: qGate, label: qGate ? "q_proj | gate" : "q_proj" },
+    // Each head's query and gate sit side by side in q_proj, so nothing splits the matrix in two.
+    q_proj: { role: qGate ? `${d.heads} × ${2 * d.headDim}: q then gate` : perHead(d.heads) },
     k_proj: { role: perHead(d.kvHeads) }, v_proj: { role: perHead(d.kvHeads) },
     o_proj: back, out_proj: back, wo: back, dense: back, query_key_value: { role: "q, k, v for every head" },
     index_qk_proj: { label: "index_qk", role: sparse.indexerHeads ? `${sparse.indexerHeads} q + ${u(sparse.indexerKvHeads)} k × ${u(sparse.indexerHeadDim)}` : null },

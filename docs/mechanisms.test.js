@@ -254,7 +254,15 @@ describe("output_gate", () => {
     const fused = (i) => (i === 3 ? { "model.layers.3.self_attn.q_proj.weight": [128, H] } : {});
     const m = only(detect({}, layers(4, fused)), "output_gate");
     assert.deepEqual(m.layers, [3]);
-    assert.deepEqual(m.facts, { activation: "sigmoid", granularity: "per channel", gateWidth: 64, gateSource: "second half of q_proj" });
+    assert.deepEqual(m.facts, { activation: "sigmoid", granularity: "per channel", gateWidth: 64, gateSource: "second half of each head's 32 q_proj outputs" });
+  });
+  it("places the gate as q_proj(x).view(..., head_dim * 2).chunk(2) does: beside each head's query, not in the matrix's second half (Qwen4, Qwen3-Next)", () => {
+    for (const id of ["Qwen__Qwen4-35B-A3B", "Qwen__Qwen3-Next-80B-A3B-Instruct"]) {
+      const m = only(archOf(id).mechanisms, "output_gate");
+      assert.equal(m.facts.gateSource, "second half of each head's 512 q_proj outputs", id);
+      assert.match(m.explain, /^q_proj is twice as wide as the heads need: each head gets 512 outputs, its 256-wide query and then a 256-wide gate \(\d,\d{3} gate channels in all\)\. /, id);
+      assert.doesNotMatch(m.explain, /its second half/, id);
+    }
   });
   it("detects a per-head g_proj, with softplus only for the model whose code was read", () => {
     const gate = (i) => ({ [`model.layers.${i}.self_attn.g_proj.weight`]: [4, H] });
