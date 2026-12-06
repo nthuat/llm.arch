@@ -137,14 +137,51 @@ describe("the router and experts steps say what the MoE panel says", () => {
   });
 });
 
-describe("the last norm of a model that ends in a hyper-connection read-out (Qwen4)", () => {
-  it("is named as the chip names it, normalises every stream with hc_norm's weights, and says the gate and the mean follow", () => {
-    const last = byId(stepsFor(archOf("Qwen__Qwen4-35B-A3B"), sourceOf("Qwen__Qwen4-35B-A3B").config, 3, { position: 10 }), "final_norm");
+describe("the gated residual's streams, as Qwen4MoeTextModel.forward and Qwen4MoeTextGatedResidual.forward run them (Qwen4)", () => {
+  const qwen4 = { arch: archOf("Qwen__Qwen4-35B-A3B"), config: sourceOf("Qwen__Qwen4-35B-A3B").config };
+  const steps = journey(qwen4, 3);
+  const line = (o) => `${o.label}: ${o.from} → ${o.to}`;
+  const mix = ["hc_norm: x [4 × 2048] → x_norm [4 × 2048], RMSNorm per stream", "mix gate: x_norm [8192] → g [4 × 2048] = sigmoid(up(SiLU(down(x_norm) / 4)))", "gated mean: g × x_norm [4 × 2048] → x [2048], the mean of the 4 streams"];
+  const grWeights = 8192 + 2 * 8192 * 256 + 4 * 8192; // hc_norm, input_mix_weight_down and _up, block_inject_weight
+
+  it("copies the embedding into every stream (hidden_states.repeat)", () => {
+    assert.deepEqual(byId(steps, "embed").ops.map(line), ["embed_tokens: token id → x [2048]", "copy to the streams: x [2048] → x [4 × 2048], the same vector in each"]);
+    assert.match(byId(steps, "embed").note, /The vector is then copied into each of the 4 residual streams\.$/);
+  });
+  it("mixes the streams into the sub-block's input before each sub-block, with the GatedResidual's own weights, and makes the scales for the add", () => {
+    assert.deepEqual(ids(steps), ["embed", "gr_mix1", "qkv", "rope", "kv_write", "attend", "o_proj", "residual1", "gr_mix2", "router", "experts", "residual2", "read_out", "lm_head"]);
+    for (const [id, into] of [["gr_mix1", "attention"], ["gr_mix2", "the feed-forward block"]]) {
+      const step = byId(steps, id);
+      assert.deepEqual(step.ops.map(line), [...mix, "inject scales: x_norm [8192] → s [4] = 2·sigmoid(block_inject(x_norm) / 4)"], id);
+      assert.equal(step.bytesRead, 2 * grWeights, id);
+      assert.equal(step.flops, 2 * grWeights + 2 * 4 * 2048, id);
+      assert.match(step.note, new RegExp(`averages the streams into the 2,048-wide input of ${into}\\.`), id);
+    }
+    assert.equal(byId(steps, "gr_mix1").part, "norm1");
+    assert.equal(byId(steps, "gr_mix2").part, "norm2");
+  });
+  it("adds the sub-block's output to every stream, times that stream's scale, and reads no weights there", () => {
+    for (const id of ["residual1", "residual2"]) {
+      const add = byId(steps, id);
+      assert.deepEqual(add.ops.map(line), ["inject: x [4 × 2048] + s[4] × y [2048] → x [4 × 2048]"], id);
+      assert.equal(add.bytesRead, 0, id);
+      assert.equal(add.flops, 2 * 4 * 2048, id);
+    }
+  });
+  it("ends in the read-out: hc_norm, the gate and the mean to the 2,048 values the head reads, with all of hyper_connection_mixer's weights", () => {
+    const last = byId(steps, "read_out");
     assert.equal(last.title, "GR read-out · RMSNorm");
-    assert.deepEqual(last.ops, [{ label: "RMSNorm", from: "x [4 × 2048]", to: "x_norm [4 × 2048]" }]);
-    assert.equal(last.bytesRead, 8192 * 2);
-    assert.match(last.note, /^Reads 8,192 norm weights \(16 KiB\), hc_norm, and rescales each of the 4 streams\. The read-out then scales every channel by a sigmoid gate and averages the streams into the 2,048-wide vector the output layer reads\.$/);
+    assert.equal(last.part, "final_norm");
+    assert.deepEqual(last.ops.map(line), mix);
+    assert.equal(last.ops.at(-1).to.split(",")[0], byId(steps, "lm_head").ops[0].from);
+    assert.equal(last.bytesRead, 2 * (8192 + 2 * 8192 * 256));
+    assert.match(last.note, /^Reads 4,202,496 weights \(8\.02 MiB\): hc_norm and the gate's down \(8,192 → 256\) and up \(256 → 8,192\) matrices of hyper_connection_mixer\./);
+  });
+  it("keeps the plain norm and add steps for a model with no gated residual, and for mHC, whose code these steps were not written from", () => {
     assert.equal(byId(journey(dense(), 0), "final_norm").title, "Final norm");
+    assert.deepEqual(byId(journey(dense(), 0), "embed").ops.length, 1);
+    const motif = journey({ arch: archOf("Motif-Technologies__Motif-3"), config: sourceOf("Motif-Technologies__Motif-3").config }, 0);
+    assert.deepEqual(ids(motif).filter((id) => /norm|residual|mix|read/.test(id)), ["norm1", "residual1", "norm2", "residual2", "final_norm"]);
   });
 });
 
@@ -270,8 +307,8 @@ describe("n-gram embedding at the start of a layer (Qwen4 layer 1)", () => {
   const qwen4 = { arch: archOf("Qwen__Qwen4-35B-A3B"), config: sourceOf("Qwen__Qwen4-35B-A3B").config };
   const steps = journey(qwen4, 1);
   const ngram = byId(steps, "ngram");
-  it("comes right after the embedding and before the first norm, on the layer that holds the module only", () => {
-    assert.deepEqual(ids(steps).slice(0, 3), ["embed", "ngram", "norm1"]);
+  it("comes right after the embedding and before the first mix of the streams, on the layer that holds the module only", () => {
+    assert.deepEqual(ids(steps).slice(0, 3), ["embed", "ngram", "gr_mix1"]);
     assert.equal(ngram.part, "ngram");
     for (const layer of [0, 2, 3, 39]) assert.ok(!ids(journey(qwen4, layer)).includes("ngram"), `layer ${layer}`);
   });
@@ -299,7 +336,7 @@ describe("n-gram embedding at the start of a layer (Qwen4 layer 1)", () => {
     const edge = flops([all[0][0], all[0].at(-2), all[0].at(-1)]);
     const sum = all.reduce((s, list) => s + flops(list), 0) - (all.length - 1) * edge;
     assert.equal(modelTotals(qwen4.arch, qwen4.config, { position: 10 }).flopsPerToken, sum);
-    assert.deepEqual(ids(journey(qwen4, 0)).slice(0, 2), ["embed", "norm1"]);
+    assert.deepEqual(ids(journey(qwen4, 0)).slice(0, 2), ["embed", "gr_mix1"]);
   });
   it("does not throw on the config alone, where the module is not detected", () => {
     const bare = { arch: archOf("Qwen__Qwen4-35B-A3B", { configOnly: true }), config: qwen4.config };

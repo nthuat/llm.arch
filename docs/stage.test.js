@@ -81,10 +81,18 @@ describe("step-through picture of a layer with the n-gram input (Qwen4 layer 1)"
     }
   });
   it("keeps the n-gram box clickable, and writes the step's operations on the stage", () => {
-    assert.ok(draw("norm1").includes('data-part="ngram"'));
+    assert.ok(draw("gr_mix1").includes('data-part="ngram"'));
     const step = journey.find((s) => s.id === "ngram");
     for (const op of step.ops) assert.ok(draw("ngram").includes(op.label), op.label);
     assert.ok(draw("ngram").includes(step.ops.at(-1).to));
+  });
+  it("writes every operation of the gated residual's mix and read-out on the stage, down to the 2,048 values the head reads", () => {
+    for (const id of ["gr_mix1", "gr_mix2", "read_out"]) {
+      const step = journey.find((s) => s.id === id);
+      for (const op of step.ops) assert.ok(draw(id).includes(op.label), `${id}: ${op.label}`);
+    }
+    assert.ok(draw("read_out").includes("x [2048], the mean of the 4 streams"));
+    assert.ok(draw("residual1").includes("x [4 × 2048] + s[4] × y [2048]"));
   });
   it("lights the route from the token-ids stub into the box and from the box into the add on the streams", () => {
     const route = columnGeometry(qwen4, 1).hops.ngram[2];

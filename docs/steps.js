@@ -94,7 +94,7 @@ function layerCtx(arch, config, layer, t) {
   const out = match(tl.attn, OUT_RE);
   const window = layer.attnType === "sliding_attention" ? arch.slidingWindow : null;
   return {
-    arch, config, layer, t, flow, tl, hidden: arch.dims.hidden, headDim: arch.dims.headDim, ...dims,
+    arch, config, layer, t, flow, tl, hidden: arch.dims.hidden, headDim: arch.dims.headDim, ...dims, gr: grAt(arch, layer.index),
     len: cacheLen(arch, config, layer, t), window,
     attnOut: out, attnIn: tl.attn.filter((g) => !out.includes(g)), ffn: splitFfn(tl.ffn),
   };
@@ -115,6 +115,7 @@ const normStep = (id, part, title, pick) => (ctx) => {
 };
 
 const OUTPUT_OF = { attn: "attention", ffn: "feed-forward" };
+const addTitle = (block, add) => `Residual add after ${addInputs(block, add).map((i) => OUTPUT_OF[i]).join(" and ")}`;
 
 /** The residual add `add` of the layer's block: one sub-block output, or both of a parallel layer, back onto the stream. */
 function residualStep(id, part, add, hcGroups) {
@@ -125,9 +126,62 @@ function residualStep(id, part, add, hcGroups) {
     const mixing = hc.params ? ` It also applies ${fmtInt(hc.params)} hyper-connection mixing weights (${fmtBytes(hc.bytes)}).` : "";
     const both = inputs.length > 1;
     return step({
-      id, part, title: `Residual add after ${inputs.map((i) => OUTPUT_OF[i]).join(" and ")}`, flops: h * inputs.length + 2 * hc.params, bytesRead: hc.bytes,
+      id, part, title: addTitle(ctx.arch.block, add), flops: h * inputs.length + 2 * hc.params, bytesRead: hc.bytes,
       ops: [{ label: "residual add", from: both ? `x + ${inputs.join(" + ")}, each [${h}]` : `${vec("x", h)} + ${vec("block out", h)}`, to: vec("x", h) }],
       note: `Adds ${both ? "the attention and feed-forward outputs" : "the block output"} back onto the residual stream, ${fmtInt(h * inputs.length)} additions.${mixing}`,
+    });
+  };
+}
+
+// ---------- the gated residual (Qwen4MoeTextGatedResidual) ----------
+
+/** The gated residual, the hyper-connection layout whose code was read (Qwen4), with its stream count; null for any other layout, which keeps the plain norm and add steps. */
+const isGr = (m) => m?.short === "GR" && Number.isInteger(m.facts.branches);
+const grOf = (arch) => arch.mechanisms.find((m) => m.id === "hyper_connections" && isGr(m)) ?? null;
+const grAt = (arch, index) => {
+  const m = mechanismAt(arch, index, "hyper_connections");
+  return isGr(m) ? m : null;
+};
+
+/** The layer's tensor groups whose names match, whichever part they are filed under. */
+const named = (ctx, re) => Object.values(ctx.tl).flat().filter((g) => re.test(g.pattern));
+
+/** GatedResidual.forward up to the mixed input: hc_norm per stream, a sigmoid gate per channel from a low-rank map of all streams, the mean of the gated streams. */
+function grMixOps(k, h) {
+  const all = `${k} × ${h}`;
+  return [
+    { label: "hc_norm", from: `x [${all}]`, to: `x_norm [${all}], RMSNorm per stream` },
+    { label: "mix gate", from: `x_norm [${k * h}]`, to: `g [${all}] = sigmoid(up(SiLU(down(x_norm) / ${k})))` },
+    { label: "gated mean", from: `g × x_norm [${all}]`, to: `x [${h}], the mean of the ${k} streams` },
+  ];
+}
+
+const grSizes = (k, h, r) => `hc_norm and the gate's down (${fmtInt(k * h)} → ${r}) and up (${r} → ${fmtInt(k * h)}) matrices`;
+
+/** The mix before a sub-block (attn_hyper_connection or mlp_hyper_connection): the mixed input, and the per-stream scales block_inject gives the add after it. */
+function grMixStep(id, part, title, re, into) {
+  return (ctx) => {
+    const { hidden: h, gr } = ctx;
+    const k = gr.facts.branches;
+    const r = gr.facts.bottleneckRank ?? "?";
+    const w = weights(named(ctx, re));
+    return step({
+      id, part, title, ...matmul(w), flops: 2 * w.params + 2 * k * h,
+      ops: [...grMixOps(k, h), { label: "inject scales", from: `x_norm [${k * h}]`, to: `s [${k}] = 2·sigmoid(block_inject(x_norm) / ${k})` }],
+      note: `Reads ${fmtInt(w.params)} weights (${fmtBytes(w.bytes)}): ${grSizes(k, h, r)}, and block_inject (${fmtInt(k * h)} → ${k}). It RMS-normalises each of the ${k} streams, scales every channel by its gate and averages the streams into the ${fmtInt(h)}-wide input of ${into}. The ${k} scales s, each between 0 and 2, wait for the add after it.`,
+    });
+  };
+}
+
+/** The add after a sub-block: its output y, times each stream's scale s, onto every stream (Qwen4MoeTextDecoderLayer.forward). */
+function grInjectStep(id, part, add) {
+  return (ctx) => {
+    const { hidden: h } = ctx;
+    const k = ctx.gr.facts.branches;
+    return step({
+      id, part, title: addTitle(ctx.arch.block, add), flops: 2 * k * h,
+      ops: [{ label: "inject", from: `x [${k} × ${h}] + s[${k}] × y [${h}]`, to: `x [${k} × ${h}]` }],
+      note: `Adds the block output y to each of the ${k} streams, times that stream's scale s from the mix before the block: ${fmtInt(k * h)} multiply-adds and no weights read.`,
     });
   };
 }
@@ -389,12 +443,14 @@ const sharedNormStep = normStep("norm1", "norm1", "Norm shared by attention and 
 /** The step builders of each station of a layer's block, in arch.js BLOCKS. */
 const STATION_STEPS = {
   ngram: () => [ngramStep],
-  norm1: (ctx) => [ctx.arch.block.stations.includes("norm2") ? norm1Step : sharedNormStep],
+  norm1: (ctx) => [ctx.gr ? grMixStep("gr_mix1", "norm1", "GR mix before attention", /(^|\.)attn_hyper_connection\./, "attention")
+    : ctx.arch.block.stations.includes("norm2") ? norm1Step : sharedNormStep],
   attn: (ctx) => ATTN_FLOWS[ctx.flow],
-  add1: () => [residualStep("residual1", "attn", "add1", hcOf)],
-  norm2: () => [normStep("norm2", "norm2", "Pre-feed-forward norm", (c) => c.tl.norm2)],
+  add1: (ctx) => [ctx.gr ? grInjectStep("residual1", "attn", "add1") : residualStep("residual1", "attn", "add1", hcOf)],
+  norm2: (ctx) => [ctx.gr ? grMixStep("gr_mix2", "norm2", "GR mix before the feed-forward block", /(^|\.)mlp_hyper_connection\./, "the feed-forward block")
+    : normStep("norm2", "norm2", "Pre-feed-forward norm", (c) => c.tl.norm2)],
   ffn: (ctx) => MLP_FLOWS[ctx.layer.mlpType],
-  add2: () => [residualStep("residual2", "ffn", "add2", (c) => c.ffn.hc)],
+  add2: (ctx) => [ctx.gr ? grInjectStep("residual2", "ffn", "add2") : residualStep("residual2", "ffn", "add2", (c) => c.ffn.hc)],
 };
 
 // ---------- the journey ----------
@@ -406,30 +462,39 @@ function checkPosition(position) {
 
 const globalCtx = (arch, config, t) => ({ arch, config, t, hidden: arch.dims.hidden });
 
+/** The embedding lookup. With a gated residual, Qwen4MoeTextModel.forward then copies the vector into every stream (hidden_states.repeat). */
 function embedStep({ arch, hidden: h }) {
   const { vocab } = arch.dims;
   const per = bytesPerParam(arch.globals.embed);
   const row = Math.round(h * per);
+  const k = grOf(arch)?.facts.branches;
   return step({
     id: "embed", part: "embed", title: "Token embedding lookup", bytesRead: row,
-    ops: [{ label: "embed_tokens", from: "token id", to: vec("x", h) }],
-    note: `Reads one row of ${fmtInt(h)} values (${fmtBytes(row)}) from a ${fmtInt(vocab)} × ${fmtInt(h)} table of ${fmtBytes(Math.round(vocab * h * per))}. It is a lookup with no arithmetic.`,
+    ops: [
+      { label: "embed_tokens", from: "token id", to: vec("x", h) },
+      ...(k ? [{ label: "copy to the streams", from: vec("x", h), to: `x [${k} × ${h}], the same vector in each` }] : []),
+    ],
+    note: `Reads one row of ${fmtInt(h)} values (${fmtBytes(row)}) from a ${fmtInt(vocab)} × ${fmtInt(h)} table of ${fmtBytes(Math.round(vocab * h * per))}. It is a lookup with no arithmetic.${k ? ` The vector is then copied into each of the ${k} residual streams.` : ""}`,
   });
 }
 
-/** The last norm. Where it is the hyper-connection read-out's hc_norm (Qwen4), it normalises every stream, and the read-out then gates and averages them. */
+/**
+ * The last norm. Where it is the gated residual's read-out (Qwen4MoeTextModel.forward ends in hyper_connection_mixer, a GatedResidual with
+ * use_combine=False), the step is the whole read-out: hc_norm per stream, the gate, and the mean that the output layer reads.
+ */
 function finalNormStep(ctx) {
   const plain = normStep("final_norm", "final_norm", "Final norm", (c) => c.arch.globals.final_norm)(ctx);
   const hc = readOut(ctx.arch);
-  if (!hc) return plain;
+  if (!isGr(hc)) return plain;
   const h = ctx.hidden;
-  const streams = hc.facts.branches ?? "?";
-  const w = weights(ctx.arch.globals.final_norm, h);
-  return {
-    ...plain, title: PARTS.final_norm.label(ctx.arch),
-    ops: [{ label: plain.ops[0].label, from: `x [${streams} × ${h}]`, to: `x_norm [${streams} × ${h}]` }],
-    note: `Reads ${fmtInt(w.params)} norm weights (${fmtBytes(w.bytes)}), hc_norm, and rescales each of the ${streams} streams. The read-out then scales every channel by a sigmoid gate and averages the streams into the ${fmtInt(h)}-wide vector the output layer reads.`,
-  };
+  const k = hc.facts.branches;
+  const { final_norm: norm, other } = ctx.arch.globals;
+  const w = weights([...norm, ...other].filter((g) => /(^|\.)hyper_connection_mixer\./.test(g.pattern)));
+  return step({
+    id: "read_out", part: "final_norm", title: PARTS.final_norm.label(ctx.arch), ...matmul(w), flops: 2 * w.params + 2 * k * h,
+    ops: grMixOps(k, h),
+    note: `Reads ${fmtInt(w.params)} weights (${fmtBytes(w.bytes)}): ${grSizes(k, h, hc.facts.bottleneckRank ?? "?")} of hyper_connection_mixer. It RMS-normalises each of the ${k} streams, scales every channel by its gate and averages the streams into the ${fmtInt(h)}-wide vector the output layer reads.`,
+  });
 }
 
 function headStep({ arch, hidden: h }) {
