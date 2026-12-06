@@ -4,7 +4,7 @@ import { afterEach, describe, it } from "node:test";
 import { PARTS, buildArch, collapse, configEntries, drawnParts, period, summarize, totalParams } from "./arch.js";
 import { renderSvg } from "./diagram.js";
 import { HfError, fetchModel, parseRepoInput } from "./hf.js";
-import { archOf } from "../fixtures/models.js";
+import { archOf, sourceOf } from "../fixtures/models.js";
 
 const BASE = {
   vocab_size: 100, hidden_size: 64, num_hidden_layers: 4, num_attention_heads: 48, num_key_value_heads: 8,
@@ -150,7 +150,10 @@ describe("the n-gram embedding module (Qwen4)", () => {
   });
   it("leaves the tables in the embedding bucket and the buckets as they were", () => {
     assert.ok(qwen4.globals.embed.some((g) => /ngram_embedding\.shard_N\.weight$/.test(g.pattern)));
-    assert.deepEqual(qwen4.params.byPart, { core: 34020488320, embedding: 21497577507, mtp: 858624768, vision: 446571248 });
+    // The 35 values of the three I64 hash buffers (layer_multipliers, ngram_heads_offsets, ngram_heads_vocab_sizes) are not parameters.
+    assert.deepEqual(qwen4.params.byPart, { core: 34020488320, embedding: 21497577507 - 35, mtp: 858624768, vision: 446571248 });
+    assert.deepEqual(qwen4.globals.embed.filter((g) => g.shapes[0].dtype === "I64").map((g) => [g.pattern.split(".").at(-1), g.params, g.bytes]),
+      [["layer_multipliers", 0, 24], ["ngram_heads_offsets", 0, 128], ["ngram_heads_vocab_sizes", 0, 128]]);
   });
   it("lists the part among the drawn ones only for a model that has it", () => {
     assert.ok(drawnParts(qwen4).includes("ngram"));
@@ -249,17 +252,18 @@ describe("explanations", () => {
 
 describe("the read-out's norm (Qwen4MoeTextModel.forward ends with hyper_connection_mixer, a GatedResidual with use_combine=False)", () => {
   const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
-  it("names the chip as the stack names its box, and lists the mixer's hc_norm as its tensor", () => {
+  it("names the chip as the stack names its box, and lists the mixer's hc_norm and the gate's weights as its tensors", () => {
     assert.equal(PARTS.final_norm.label(qwen4), "GR read-out · RMSNorm");
     assert.match(renderSvg(qwen4, { layer: 3 }), />GR read-out · RMSNorm</);
-    assert.deepEqual(qwen4.globals.final_norm.map((g) => g.pattern), ["model.language_model.hyper_connection_mixer.hc_norm.weight"]);
-    assert.ok(!qwen4.globals.other.some((g) => /hc_norm/.test(g.pattern)));
+    assert.deepEqual(qwen4.globals.final_norm.map((g) => g.pattern.replace("model.language_model.", "")),
+      ["hyper_connection_mixer.hc_norm.weight", "hyper_connection_mixer.input_mix_weight_down.weight", "hyper_connection_mixer.input_mix_weight_up.weight"]);
+    assert.deepEqual(qwen4.globals.other, []);
   });
-  it("says there is no model.norm and that hc_norm, inside the mixer, is the only norm before the output layer", () => {
+  it("says there is no model.norm, that hc_norm, inside the mixer, is the only norm before the output layer, and what the gate computes", () => {
     assert.equal(PARTS.final_norm.explain(qwen4),
       "There is no separate final norm (no model.norm). The decoder ends in the GR read-out, hyper_connection_mixer: its hc_norm, the only norm before the output layer, "
-      + "RMS-normalises each of the 4 streams of 2,048 values. A learned sigmoid gate (rank 256) then scales every channel, and the streams are averaged into the one "
-      + "2,048-wide vector the output layer reads. The gate's weights, input_mix_weight_down and input_mix_weight_up, are listed under Other tensors.");
+      + "RMS-normalises each of the 4 streams of 2,048 values. A gate, sigmoid(up(SiLU(down(x) / 4))) with rank 256, then scales every channel, and the streams are averaged into the one "
+      + "2,048-wide vector the output layer reads. The tensors below are its hc_norm and the gate's input_mix_weight_down and input_mix_weight_up.");
   });
   it("keeps the final norm of a model that has its own (Qwen3, and Motif-3's model.norm after its mHC streams)", () => {
     for (const id of ["Qwen__Qwen3-0.6B", "Motif-Technologies__Motif-3"]) {
@@ -267,6 +271,42 @@ describe("the read-out's norm (Qwen4MoeTextModel.forward ends with hyper_connect
       assert.equal(PARTS.final_norm.label(arch), "Final RMSNorm", id);
       assert.match(PARTS.final_norm.explain(arch), /^The last RMSNorm before the output projection/, id);
     }
+  });
+});
+
+describe("the gated residual's input mixes (Qwen4MoeTextDecoderLayer: attn_hyper_connection, then mlp_hyper_connection)", () => {
+  const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
+  const names = (groups) => groups.map((g) => g.pattern);
+  it("files each mix under the norm it stands for, not under the feed-forward block or Other tensors", () => {
+    for (const layer of [0, 1, 3]) {
+      const t = qwen4.layers[layer].tensors;
+      assert.deepEqual(names(t.norm1), ["attn_hyper_connection.block_inject_weight.weight", "attn_hyper_connection.hc_norm.weight", "attn_hyper_connection.input_mix_weight_down.weight", "attn_hyper_connection.input_mix_weight_up.weight"], `layer ${layer}`);
+      assert.deepEqual(names(t.norm2), names(t.norm1).map((p) => p.replace("attn_", "mlp_")), `layer ${layer}`);
+      assert.ok(!names(t.ffn).some((p) => /hyper_connection/.test(p)), `layer ${layer}`);
+      assert.deepEqual(t.other, [], `layer ${layer}`);
+    }
+    assert.equal(qwen4.layers[3].tensors.ffn.reduce((a, g) => a + g.params, 0), 808978432, "the MoE block alone, as the figure's panel counts it");
+    assert.ok(!drawnParts(qwen4).includes("other"));
+  });
+  it("says that the norm is hc_norm inside the mix, what the mix computes, and that it scales the add after the sub-block", () => {
+    assert.equal(PARTS.norm1.explain(qwen4, qwen4.layers[3]),
+      "The norm before attention is hc_norm, inside the gated residual's input mix (attn_hyper_connection): it RMS-normalises each of the 4 streams of 2,048 values. "
+      + "A gate, sigmoid(up(SiLU(down(x) / 4))) with rank 256, then scales every channel, and the gated streams are averaged into the 2,048-wide input of attention. "
+      + "The same module's block_inject gives each stream a scale, 2·sigmoid(block_inject(x) / 4), for the add after attention.");
+    assert.match(PARTS.norm2.explain(qwen4, qwen4.layers[3]), /^The norm before the feed-forward block is hc_norm, inside the gated residual's input mix \(mlp_hyper_connection\)/);
+    assert.match(PARTS.norm1.explain(archOf("Qwen__Qwen3-0.6B")), /^RMSNorm rescales each token's 1,024-dimensional vector/);
+  });
+});
+
+describe("the config keys each part lists", () => {
+  const qwen4 = sourceOf("Qwen__Qwen4-35B-A3B");
+  const keys = (part) => configEntries(qwen4, part).map(([k]) => k);
+  it("leaves the n-gram module's, the router's and the context's keys to their own parts", () => {
+    assert.ok(!keys("attn").some((k) => /ngram|^ple_/.test(k)), keys("attn").join(", "));
+    assert.deepEqual(keys("head"), ["tie_word_embeddings", "vocab_size"]);
+    assert.ok(!keys("embed").includes("max_position_embeddings"));
+    assert.ok(keys("attn").includes("max_position_embeddings") && keys("ngram").includes("heads_per_ngram") && keys("ngram").includes("ple_conv_kernel_size"));
+    assert.ok(keys("norm1").includes("hc_count") && keys("norm1").includes("hc_lowrank"));
   });
 });
 

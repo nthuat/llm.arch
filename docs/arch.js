@@ -126,13 +126,29 @@ function visionExplain(arch) {
 export const readOut = (arch) =>
   (arch.globals.final_norm.some((g) => /hyper_connection_mixer\./.test(g.pattern)) ? arch.mechanisms.find((m) => m.id === "hyper_connections") ?? null : null);
 
+/** The gate of Qwen4MoeTextGatedResidual.forward, written for k streams: a low-rank map of the normed streams, SiLU, then a sigmoid per channel. */
+const grGate = (k) => `sigmoid(up(SiLU(down(x) / ${k})))`;
+
 /** Qwen4MoeTextGatedResidual.forward with use_combine=False: hc_norm per stream, a low-rank sigmoid gate per channel, the mean of the streams. */
 function readOutExplain(arch) {
   const { short, facts } = readOut(arch);
   const hidden = fmtInt(arch.dims.hidden);
+  const k = facts.branches ?? "?";
   return `There is no separate final norm (no model.norm). The decoder ends in the ${short} read-out, hyper_connection_mixer: its hc_norm, the only norm before the output layer, `
-    + `RMS-normalises each of the ${facts.branches ?? "?"} streams of ${hidden} values. A learned sigmoid gate (rank ${facts.bottleneckRank ?? "?"}) then scales every channel, and the streams are averaged into the one `
-    + `${hidden}-wide vector the output layer reads. The gate's weights, input_mix_weight_down and input_mix_weight_up, are listed under Other tensors.`;
+    + `RMS-normalises each of the ${k} streams of ${hidden} values. A gate, ${grGate(k)} with rank ${facts.bottleneckRank ?? "?"}, then scales every channel, and the streams are averaged into the one `
+    + `${hidden}-wide vector the output layer reads. The tensors below are its hc_norm and the gate's input_mix_weight_down and input_mix_weight_up.`;
+}
+
+/** The gated residual (Qwen4), whose input mix stands where a plain model has its norms. */
+const gatedResidual = (arch) => arch.mechanisms.find((m) => m.id === "hyper_connections" && m.short === "GR") ?? null;
+
+/** Qwen4MoeTextGatedResidual.forward before a sub-block: hc_norm is the norm, inside the mix that feeds the sub-block and scales the add after it. */
+function grNormExplain(arch, { facts }, module, into) {
+  const hidden = fmtInt(arch.dims.hidden);
+  const k = facts.branches ?? "?";
+  return `The norm before ${into} is hc_norm, inside the gated residual's input mix (${module}): it RMS-normalises each of the ${k} streams of ${hidden} values. `
+    + `A gate, ${grGate(k)} with rank ${facts.bottleneckRank ?? "?"}, then scales every channel, and the gated streams are averaged into the ${hidden}-wide input of ${into}. `
+    + `The same module's block_inject gives each stream a scale, 2·sigmoid(block_inject(x) / ${k}), for the add after ${into}.`;
 }
 
 const normExplain = (arch, where) =>
@@ -157,22 +173,25 @@ export const PARTS = {
     explain: (arch) => arch.mechanisms.find((m) => m.id === "ngram_embedding")?.explain
       ?? "An n-gram embedding module: hashed lookup tables keyed on short token sequences, added to the residual stream.",
   },
+  // Qwen4's gated residual files its input mix here: attn_hyper_connection before attention, mlp_hyper_connection before the feed-forward block.
   norm1: {
     label: (arch) => (arch.block.stations.includes("norm2") ? `${normKind(arch)} 1` : normKind(arch)), scope: "layer", bucket: "core",
-    match: /(input_layernorm|attn_norm|attention_norm|\bln_1|\.norm1|pre_attention_layernorm)/,
-    configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$/,
-    explain: (arch) => normExplain(arch, arch.block.stations.includes("norm2") ? "before attention" : "before attention and the feed-forward block, which both read its output"),
+    match: /(input_layernorm|attn_norm|attention_norm|\bln_1|\.norm1|pre_attention_layernorm|(^|\.)attn_hyper_connection\.)/,
+    configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$|^hc_(count|lowrank)$/,
+    explain: (arch) => (gatedResidual(arch) ? grNormExplain(arch, gatedResidual(arch), "attn_hyper_connection", "attention")
+      : normExplain(arch, arch.block.stations.includes("norm2") ? "before attention" : "before attention and the feed-forward block, which both read its output")),
   },
   norm2: {
     label: (arch) => `${normKind(arch)} 2`, scope: "layer", bucket: "core",
-    match: /(post_attention_layernorm|pre_feedforward_layernorm|post_feedforward_layernorm|ffn_norm|mlp_norm|\bln_2|\.norm2|pre_mlp_layernorm)/,
-    configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$/,
-    explain: (arch) => normExplain(arch, "before the feed-forward block"),
+    match: /(post_attention_layernorm|pre_feedforward_layernorm|post_feedforward_layernorm|ffn_norm|mlp_norm|\bln_2|\.norm2|pre_mlp_layernorm|(^|\.)mlp_hyper_connection\.)/,
+    configKeys: /norm_eps|rms_norm|layer_norm|norm_type|^hidden_size$|^hc_(count|lowrank)$/,
+    explain: (arch) => (gatedResidual(arch) ? grNormExplain(arch, gatedResidual(arch), "mlp_hyper_connection", "the feed-forward block") : normExplain(arch, "before the feed-forward block")),
   },
   attn: {
     label: () => "Attention", scope: "layer", bucket: "core",
     match: /(self_attn|linear_attn|attention|\.attn\.|mixer|conv1d|(^|[._])(q|k|v|o|qkv)_proj|in_proj|out_proj|A_log|dt_bias|kv_a_|kv_b_|q_a_|q_b_)/,
-    configKeys: /head|attn|attention|rope|rotary|window|kv_lora|q_lora|qk_|layer_types|gqa|linear_|conv|position|sliding|nope|chunk/,
+    // The n-gram module's keys (heads_per_ngram, ple_conv_kernel_size) name heads and a conv of their own, not attention's.
+    configKeys: /^(?!ple_|.*ngram).*(head|attn|attention|rope|rotary|window|kv_lora|q_lora|qk_|layer_types|gqa|linear_|conv|position|sliding|nope|chunk)/,
     explain: attnExplain,
   },
   ffn: {
@@ -183,7 +202,7 @@ export const PARTS = {
   },
   embed: {
     label: () => "Token embedding", scope: "global", side: true, bucket: "embedding", // n-gram tables can sit inside layers
-    match: /embed(?!_out\.)|(^|\.)(wte|tok_embeddings)\./, configKeys: /vocab|embed|ngram|tie_word|pad_token/,
+    match: /embed(?!_out\.)|(^|\.)(wte|tok_embeddings)\./, configKeys: /vocab|(?<!position_)embed|ngram|tie_word|pad_token/,
     explain: (arch) => {
       const extra = arch.globals.embed.some((g) => /ngram|shard/.test(g.pattern))
         ? " This checkpoint also has n-gram embedding shards: extra lookup tables keyed on short token sequences."
@@ -191,16 +210,16 @@ export const PARTS = {
       return `A lookup table that turns each of the ${fmtInt(arch.dims.vocab)} token ids into a ${fmtInt(arch.dims.hidden)}-dimensional vector.${extra}`;
     },
   },
-  // Qwen4 has no model.norm: its decoder ends in the hyper-connection read-out, whose hc_norm is the only norm before the head.
+  // Qwen4 has no model.norm: its decoder ends in the hyper-connection read-out, whose hc_norm is the only norm before the head; the read-out's gate files here too.
   final_norm: {
     label: (arch) => (readOut(arch) ? `${readOut(arch).short} read-out · ${normKind(arch)}` : `Final ${normKind(arch)}`), scope: "global", bucket: "core",
-    match: /(^|\.)(norm|final_layernorm|final_layer_norm|final_norm|ln_f|norm_f)\.(weight|bias)$|(^|\.)hyper_connection_mixer\.hc_norm\.weight$/,
+    match: /(^|\.)(norm|final_layernorm|final_layer_norm|final_norm|ln_f|norm_f)\.(weight|bias)$|(^|\.)hyper_connection_mixer\.\w+\.weight$/,
     configKeys: /norm_eps|rms_norm|layer_norm|norm_type/,
     explain: (arch) => (readOut(arch) ? readOutExplain(arch) : `The last ${normKind(arch)} before the output projection, so the logits are computed from a normalized hidden vector.`),
   },
   head: {
     label: () => "Linear output layer", scope: "global", bucket: "embedding",
-    match: /(^|\.)(lm_head|embed_out|output|score)\.(weight|bias)/, configKeys: /vocab|tie_word|logit|lm_head/,
+    match: /(^|\.)(lm_head|embed_out|output|score)\.(weight|bias)/, configKeys: /(?<!ngram_)vocab|tie_word|(?<!router_)logit|lm_head/,
     explain: (arch) => {
       const why = arch.globals.head.length > 0
         ? " The config ties it to the embedding table, so the stored copy is not counted again."
@@ -284,12 +303,15 @@ export function quantOf(rawConfig) {
   return { method, bits: q.bits ?? groupBits ?? fallback };
 }
 
-/** Stored bytes, and parameters counted as unpacked values: packed integer tensors hold several per element. */
+/**
+ * Stored bytes, and parameters counted as unpacked values: packed integer tensors hold several per element. Without quantization, a 64-bit
+ * integer tensor is a buffer, not a parameter (Qwen4's n-gram hash constants are nn.Buffer of torch.long), so it counts no parameters.
+ */
 function tensorSize(name, { dtype, shape }, quant) {
   const elements = prod(shape);
   const bits = bitsOf(dtype);
   const bytes = (elements * bits) / 8;
-  if (!quant) return { params: elements, bytes, packed: false };
+  if (!quant) return { params: /^[IU]64$/.test(dtype) ? 0 : elements, bytes, packed: false };
   if (QUANT_META_RE.test(name)) return { params: 0, bytes, packed: false };
   const packed = /^[IU]\d+$/.test(dtype) && bits > quant.bits;
   return { params: packed ? (elements * bits) / quant.bits : elements, bytes, packed };
