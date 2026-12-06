@@ -475,7 +475,10 @@ function residualPanel(arch, layer, T, hit) {
   const params = sum(Object.values(layer.tensors).flat(), (p) => HYPER.test(p));
   return frame(T, "norm1", {
     color, kicker: "RESIDUAL", title: count ? `${streams.title} · ${count} streams` : streams.title,
-    lead: `The residual path is split into ${count ? `[${count}] ` : ""}parallel streams. Each sub-block reads a mix of them and writes back to all of them.`,
+    // Qwen4MoeTextModel.forward copies the embedding into each stream (hidden_states.repeat); other layouts keep their own wording.
+    lead: hit.m.short === "GR"
+      ? `The token's embedding is copied into ${count ? `[${count}] ` : ""}parallel streams. Each sub-block reads a mix of them and writes back to all of them.`
+      : `The residual path is split into ${count ? `[${count}] ` : ""}parallel streams. Each sub-block reads a mix of them and writes back to all of them.`,
     right: params ? `[${fmtParams(params)}] per layer` : null,
     sub: `${count ?? "several"} residual streams of ${n(arch.dims.hidden)}`, rows: [body],
   });

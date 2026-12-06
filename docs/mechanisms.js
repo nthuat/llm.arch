@@ -386,7 +386,14 @@ const hyperConnections = entry("hyper_connections", [
         tensors: [HC_GATED, /hyper_connection\.hc_norm\.weight$/],
       };
     },
-    explain: (f) => `The residual stream is kept as ${f.branches} parallel branches. Before each sub-block, the input mix RMS-normalises every branch, scales each channel by a learned sigmoid gate (bottleneck rank ${f.bottleneckRank ?? "?"}) and averages the branches into the block input. After it, block_inject adds the block output to each branch with its own scale s_i = 2·sigmoid(·), R'_i = R_i + s_i * y, so branches are never mixed with one another.`,
+    // Qwen4MoeTextModel.forward copies the embedding into hc_count streams; GatedResidual.forward computes the gate and the scales from hc_norm(x).
+    explain: (f) => {
+      const k = f.branches ?? "?";
+      return `The residual stream is kept as ${k} parallel branches, each starting as a copy of the token's embedding. Before each sub-block, the input mix RMS-normalises every branch (hc_norm), `
+        + `scales each channel by the gate sigmoid(up(SiLU(down(x) / ${k}))) with bottleneck rank ${f.bottleneckRank ?? "?"}, and averages the branches into the block input. `
+        + `From the same normalised branches it computes each branch's scale s_i = 2·sigmoid(block_inject(x) / ${k}), between 0 and 2. After the block, R'_i = R_i + s_i * y, so branches are never mixed with one another. `
+        + "A last mix of the same kind, hyper_connection_mixer, reads the branches out into one vector for the output layer.";
+    },
   },
   {
     name: "Manifold-constrained Hyper-Connections (mHC)", short: "mHC",

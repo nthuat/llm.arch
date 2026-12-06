@@ -144,6 +144,14 @@ describe("the residual panel", () => {
     assert.match(text, /Gated residual · 4 streams/);
     assert.match(text, /mix \| block \| inject/);
   });
+  it("says the gated residual's streams start as copies of the embedding, and that its gate and scale are computed per token", () => {
+    const text = flat(draw(qwen4, 3, "norm1"));
+    assert.match(text, /The token&#39;s embedding is copied into 4 parallel streams\./, "hidden_states.repeat(1, 1, hc_count)");
+    assert.match(text, /MIX Before each sub-block, the 4 streams are RMS-normalised, gated per channel from all of them, and averaged\./);
+    assert.match(text, /INJECT After it, the output is added to every stream, times a scale from 0 to 2 that the mix computed for this token\./);
+    assert.doesNotMatch(text, /learned scale|split into/);
+    assert.match(flat(draw(archOf("Motif-Technologies__Motif-3"), 0, "norm1")), /The residual path is split into/, "mHC keeps its words");
+  });
 });
 
 describe("the n-gram embedding panel", () => {

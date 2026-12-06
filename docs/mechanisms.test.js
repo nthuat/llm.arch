@@ -227,6 +227,13 @@ describe("hyper_connections", () => {
     assert.equal(m.facts.bottleneckRank, 8);
     assert.match(m.facts.branchesFrom, /hc_count.*3 rows/);
   });
+  it("explains the gated residual as Qwen4MoeTextGatedResidual.forward computes it: SiLU and / hc_count in the gate, the scale from the same streams", () => {
+    const { explain } = only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "hyper_connections");
+    assert.match(explain, /^The residual stream is kept as 4 parallel branches, each starting as a copy of the token's embedding\./);
+    assert.match(explain, /scales each channel by the gate sigmoid\(up\(SiLU\(down\(x\) \/ 4\)\)\) with bottleneck rank 256/);
+    assert.match(explain, /each branch's scale s_i = 2·sigmoid\(block_inject\(x\) \/ 4\), between 0 and 2\./);
+    assert.match(explain, /hyper_connection_mixer, reads the branches out into one vector for the output layer\.$/);
+  });
   it("derives the branch count from tensor shapes when the config lacks it", () => {
     const m = only(detect({}, layers(4, gated)), "hyper_connections");
     assert.equal(m.facts.branches, 3);

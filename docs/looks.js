@@ -33,9 +33,10 @@ const stateFact = (heads, dk, dv) => ({
 
 // What each hyper-connection variant calls its read step and its write step, as its modeling code names them.
 const BRANCH_WORDS = {
+  // Qwen4MoeTextGatedResidual.forward: both gates are computed per token from the RMS-normalised streams.
   GR: { title: "Gated residual", read: "mix", write: "inject", facts: (k) => [
-    { key: "MIX", text: `Before each sub-block, every one of the [${n(k)}] streams is normalised and the streams are averaged through learned gates.` },
-    { key: "INJECT", text: "After it, the sub-block's output is added back to every stream, each with its own learned scale.", },
+    { key: "MIX", text: `Before each sub-block, the [${n(k)}] streams are RMS-normalised, gated per channel from all of them, and averaged.` },
+    { key: "INJECT", text: "After it, the output is added to every stream, times a scale from 0 to 2 that the mix computed for this token." },
   ] },
   mHC: { title: "Hyper-connections (mHC)", read: "h_pre", write: "h_post", facts: (k) => [
     { key: "H_PRE", text: `h_pre collapses the [${n(k)}] streams into one input for the sub-block, as a weighted sum.` },
