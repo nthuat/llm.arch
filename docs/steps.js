@@ -340,7 +340,11 @@ function ropeStep(ctx) {
   if (ctx.arch.pos === "NoPE") return null;
   const { q, k, dim } = ctx.rope;
   const d = ctx.headDim;
-  const partial = ctx.arch.pos === "Partial RoPE" && ctx.flow === "softmax" ? ` Only ${dim} of ${d} dimensions per head rotate (partial RoPE).` : "";
+  const pRope = ctx.flow === "softmax" ? mechanismAt(ctx.arch, ctx.layer.index, "partial_rope") : null;
+  const mrope = pRope?.facts.mropeSection
+    ? ` M-RoPE: the ${dim / 2} rotated pairs follow the time, height and width positions, ${pRope.facts.mropeSection}${pRope.facts.mropeInterleaved ? " interleaved" : ""}; for a text token all three are its position.`
+    : "";
+  const partial = ctx.arch.pos === "Partial RoPE" && ctx.flow === "softmax" ? ` Only ${dim} of ${d} dimensions per head rotate (partial RoPE).${mrope}` : "";
   const qkNorm = ctx.flow === "softmax" ? qkNormOf(ctx) : null;
   const w = qkNorm ? weights(match(ctx.attnIn, QK_NORM_RE).filter((g) => !INDEXER_RE.test(g.pattern))) : { params: 0, bytes: 0 };
   const norm = qkNorm ? [{ label: "q_norm, k_norm", from: `q [${q} × ${d}], k [${k} × ${d}]`, to: "same shapes, RMS-normalised per head" }] : [];

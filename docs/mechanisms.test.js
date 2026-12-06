@@ -92,6 +92,13 @@ describe("partial_rope", () => {
   it("lists every layer when all of them use the fraction", () => {
     assert.deepEqual(only(detect({ rope_parameters: { partial_rotary_factor: 0.5 } }, layers(4)), "partial_rope").layers, [0, 1, 2, 3]);
   });
+  it("says Qwen4's rotation is M-RoPE: its 32 pairs follow time, height and width, 11/11/10 interleaved (Qwen4MoeTextRotaryEmbedding.recomposition_frequencies)", () => {
+    const m = only(archOf("Qwen__Qwen4-35B-A3B").mechanisms, "partial_rope");
+    assert.equal(m.facts.mropeSection, "11/11/10");
+    assert.equal(m.facts.mropeInterleaved, true);
+    assert.match(m.explain, / It is M-RoPE: each of the 32 rotated pairs takes its angle from one of three positions, time, height or width, 11\/11\/10 pairs each, interleaved\. For a text token all three are its position; image tokens get their place in the image grid\.$/);
+    assert.doesNotMatch(only(archOf("poolside__Laguna-S-2.1").mechanisms, "partial_rope").explain, /M-RoPE/);
+  });
   it("is absent for a factor of 1, no factor, or use_rope false", () => {
     for (const config of [{ partial_rotary_factor: 1 }, {}, { partial_rotary_factor: 0.5, use_rope: false }]) {
       assert.equal(only(detect(config, layers(4)), "partial_rope"), undefined);

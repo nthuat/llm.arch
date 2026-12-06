@@ -84,7 +84,12 @@ export const LOOKS = {
   qk_norm: { tag: () => "QK-Norm" },
   partial_rope: {
     tag: (m) => (have(m.facts, "rotatedDims", "headDim") ? `pRoPE ${n(m.facts.rotatedDims)}/${n(m.facts.headDim)}` : "pRoPE"),
-    fact: (m) => (have(m.facts, "rotatedDims", "headDim") ? { key: "ROPE", text: `Rotary positions turn only [${n(m.facts.rotatedDims)}] of each head's [${n(m.facts.headDim)}] dims.` } : null),
+    fact: (m) => {
+      const f = m.facts;
+      if (!have(f, "rotatedDims", "headDim")) return null;
+      const mrope = f.mropeSection ? `: M-RoPE, [${f.mropeSection.replaceAll("/", "]/[")}] pairs for time, height, width` : "";
+      return { key: "ROPE", text: `Rotary positions turn only [${n(f.rotatedDims)}] of each head's [${n(f.headDim)}] dims${mrope}.` };
+    },
   },
   output_gate: {
     tag: () => "gate σ",

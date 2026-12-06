@@ -33,6 +33,11 @@ describe("the attention panel", () => {
     assert.doesNotMatch(flat(draw(archOf("upstage__Solar-Open2-250B"), 1, "attn")), /DECAY|NORM/, "Kimi Delta Attention's code was not read for these");
   });
 
+  it("says the rotation is M-RoPE with the config's sections, where the config has them", () => {
+    assert.match(flat(draw(qwen4, 3, "attn")), /ROPE Rotary positions turn only 64 of each head&#39;s 256 dims: M-RoPE, 11\/11\/10 pairs for time, height, width\./);
+    assert.doesNotMatch(flat(draw(archOf("Qwen__Qwen3-Next-80B-A3B-Instruct"), 3, "attn")), /M-RoPE/);
+  });
+
   it("adds the indexer's block keys to a QSA layer's cache bars (cache.update_compressed_states)", () => {
     assert.match(flat(draw(qwen4, 3, "attn")), /KV CACHE 1,024 values per token: k and v, 2 heads × 256 \+32 for the indexer: one 128-wide key per block of 4 8,192 with one per query head/);
     assert.doesNotMatch(flat(draw(archOf("Qwen__Qwen3-Next-80B-A3B-Instruct"), 3, "attn")), /indexer/);

@@ -332,6 +332,7 @@ describe("a QSA layer, as Qwen4MoeTextAttention.forward, Qwen4MoeTextQSAIndexer.
     assert.equal(rope.title, "QK-Norm and rotary position embedding");
     assert.deepEqual(rope.ops.map(line), ["q_norm, k_norm: q [16 × 256], k [2 × 256] → same shapes, RMS-normalised per head", "rope: q [16 × 64], k [2 × 64] → same shapes, rotated by position 4,096"]);
     assert.equal(rope.bytesRead, 2 * 2 * 256);
+    assert.match(rope.note, /Only 64 of 256 dimensions per head rotate \(partial RoPE\)\. M-RoPE: the 32 rotated pairs follow the time, height and width positions, 11\/11\/10 interleaved; for a text token all three are its position\.$/);
     const qwen3 = { arch: archOf("Qwen__Qwen3-0.6B"), config: sourceOf("Qwen__Qwen3-0.6B").config };
     assert.deepEqual(byId(journey(qwen3, 0), "rope").ops.map((o) => o.label), ["q_norm, k_norm", "rope"], "Qwen3Attention: q_norm, k_norm, then RoPE");
     const qwen25 = { arch: archOf("Qwen__Qwen2.5-0.5B-Instruct"), config: sourceOf("Qwen__Qwen2.5-0.5B-Instruct").config };

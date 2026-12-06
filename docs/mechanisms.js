@@ -151,17 +151,29 @@ const partialRope = entry("partial_rope", [{
     const linear = c.layerTypes.includes("linear_attention");
     const covered = layers.length === c.dims.layers;
     const types = [...new Set(layers.map((i) => c.layerTypes[i]))].join(", ");
+    // Multimodal RoPE (Qwen4MoeTextRotaryEmbedding): the rotated pairs follow three positions, split by rope_parameters.mrope_section.
+    const rp = c.cfg("rope_parameters");
+    const section = Array.isArray(rp?.mrope_section) && rp.mrope_section.length === 3 && rp.mrope_section.every(Number.isInteger) ? rp.mrope_section : null;
     return {
       layers,
       facts: {
         fraction, headDim: c.dims.headDim, rotatedDims: Math.floor(c.dims.headDim * fraction),
         appliedTo: covered ? "all layers" : linear ? "softmax-attention layers only; linear-attention layers have no RoPE" : `${types} layers only; other layers rotate the whole head`,
+        ...(section ? { mropeSection: section.join("/"), mropeInterleaved: rp.mrope_interleaved === true } : {}),
       },
       keys: ["partial_rotary_factor", "rotary_pct", "rope_parameters"],
     };
   },
-  explain: (f) => `Rotary embedding rotates only the first ${f.rotatedDims} of each ${f.headDim}-wide query and key vector (fraction ${f.fraction}); the other dimensions pass through unrotated. ${/linear/.test(f.appliedTo) ? "Linear-attention layers have no rotary embedding at all, because the rotation is only applied inside softmax attention." : `It applies to ${f.appliedTo}.`}`,
+  explain: (f) => `Rotary embedding rotates only the first ${f.rotatedDims} of each ${f.headDim}-wide query and key vector (fraction ${f.fraction}); the other dimensions pass through unrotated. ${/linear/.test(f.appliedTo) ? "Linear-attention layers have no rotary embedding at all, because the rotation is only applied inside softmax attention." : `It applies to ${f.appliedTo}.`}${mropeWords(f)}`,
 }]);
+
+/**
+ * Qwen4MoeTextRotaryEmbedding.forward expands the position ids to (time, height, width), and recomposition_frequencies gives each rotated
+ * pair one of them, interleaved by mrope_section; Qwen4MoeTextModel.forward passes the same position three times for text.
+ */
+export const mropeWords = (f) => (f.mropeSection
+  ? ` It is M-RoPE: each of the ${f.rotatedDims / 2} rotated pairs takes its angle from one of three positions, time, height or width, ${f.mropeSection} pairs each${f.mropeInterleaved ? ", interleaved" : ""}. For a text token all three are its position; image tokens get their place in the image grid.`
+  : "");
 
 // ---------- gated_deltanet and kimi_delta_attention ----------
 
