@@ -1,7 +1,7 @@
 // Pure: the step-through view. One token's step -> SVG string: the model column with the token's trail on it,
 // and a stage that zooms into the block the token is in and shows the operation of this step.
 // Page only. The downloads use renderSvg in diagram.js, which knows nothing about steps.
-import { addInputs, fmtBytes, fmtInt } from "./arch.js";
+import { addInputs, fmtBytes, fmtInt, gatedFfn } from "./arch.js";
 import { columnParts } from "./diagram.js";
 import { sceneFor, trailFor } from "./scene.js";
 import { columnGeometry } from "./stack.js";
@@ -282,6 +282,27 @@ function attnScene(scene, { layerIndex, pos }) {
 
 // ---------- feed-forward ----------
 
+/** A plain MLP: one projection up, the activation, one projection down. */
+function plainScene(scene, { arch }) {
+  const state = scene.state("ffn");
+  const [up, act, down] = scene.step("ffn").ops;
+  return [
+    wire(`M${SPINE},522 V460`, state),
+    label(SPINE + 8, 512, up?.from, state),
+    sbox(SPINE, 446, 120, 26, clip(up?.label ?? "up", 18), state),
+    wire(`M${SPINE},433 V381`, state),
+    label(SPINE + 8, 414, up?.to, state),
+    sbox(SPINE, 366, 120, 28, clip(act?.label.split("(")[0] || "act", 12), state, { sub: "activation" }),
+    wire(`M${SPINE},352 V236`, state),
+    label(SPINE + 8, 300, act?.to, state),
+    sbox(SPINE, 222, 120, 26, clip(down?.label ?? "down", 18), state),
+    label(SPINE + 8, 180, down?.to, state),
+    wire(`M${SPINE},209 V120`, scene.state("residual2") ?? "pending"),
+    ffnTop(scene, arch),
+  ].join("");
+}
+
+/** A gated feed-forward block: gate and up side by side, the activated gate multiplied into up, then down. */
 function denseScene(scene, { arch }) {
   const state = scene.state("ffn");
   const [split, gate, down] = scene.step("ffn").ops;
@@ -373,7 +394,11 @@ function moeScene(scene, { arch }) {
   ].join("");
 }
 
-const mlpScene = (scene, ctx) => (scene.step("router") ? moeScene(scene, ctx) : scene.step("ffn") ? denseScene(scene, ctx) : opsScene(scene));
+function mlpScene(scene, ctx) {
+  if (scene.step("router")) return moeScene(scene, ctx);
+  if (!scene.step("ffn")) return opsScene(scene);
+  return gatedFfn(ctx.arch.layers[ctx.layerIndex]) ? denseScene(scene, ctx) : plainScene(scene, ctx);
+}
 
 // ---------- one-step scenes ----------
 

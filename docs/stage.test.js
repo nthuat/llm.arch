@@ -69,6 +69,28 @@ describe("step-through picture of a parallel layer (Phi-2)", () => {
   });
 });
 
+describe("feed-forward step", () => {
+  const ffnPicture = (id) => {
+    const arch = archOf(id);
+    const steps = stepsFor(arch, sourceOf(id).config, 0, { position: 10 });
+    return renderStepSvg(arch, { layer: 0, steps, idx: steps.findIndex((s) => s.id === "ffn"), pos: 10 });
+  };
+  const boxes = (svg) => [...svg.matchAll(/<text [^>]*font-weight="bold"[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+  it("draws a plain MLP as up, activation and down, with no gate and no multiply (Phi-2, StarCoder2)", () => {
+    for (const id of ["microsoft__phi-2", "bigcode__starcoder2-3b"]) {
+      const svg = ffnPicture(id);
+      assert.doesNotMatch(svg, />×</, id);
+      assert.doesNotMatch(svg, />gate</, id);
+      assert.ok(boxes(svg).includes("up projection") && boxes(svg).includes("down projection"), id);
+    }
+  });
+  it("keeps the gate and the multiply of a gated block (Qwen3)", () => {
+    const svg = ffnPicture("Qwen__Qwen3-0.6B");
+    assert.match(svg, />×</);
+    assert.ok(boxes(svg).includes("gate_proj") && boxes(svg).includes("up_proj"));
+  });
+});
+
 describe("export", () => {
   it("carries no step state, whatever was last drawn on the page", () => {
     const before = renderSvg(arch, { layer: 0 });
