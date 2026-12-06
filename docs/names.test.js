@@ -2,10 +2,23 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MODEL_IDS, archOf, sourceOf } from "../fixtures/models.js";
 import { buildArch } from "./arch.js";
-import { ATTN_TYPE, attnNames, glossOf, kindLegend, kindName } from "./names.js";
+import { ATTN_TYPE, attentionSummary, attnNames, glossOf, kindLegend, kindName, positionsSummary } from "./names.js";
 
 const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
 const plain = archOf("Qwen__Qwen3-0.6B");
+
+describe("the overview's attention and positions rows", () => {
+  it("names each kind of a hybrid model with its layers and its own heads, and leaves a one-kind model's row as it was", () => {
+    assert.equal(attentionSummary(qwen4), "Gated DeltaNet ×30: 16 q/k and 32 v heads of 128; QSA ×10: GQA, 16 Q / 2 KV heads, head dim 256");
+    assert.equal(attentionSummary(plain), "GQA, 16 Q / 8 KV heads, head dim 128");
+  });
+  it("says where a hybrid model's positions apply, with M-RoPE's sections, and that its Gated DeltaNet layers have none", () => {
+    assert.equal(positionsSummary(qwen4), "Partial RoPE (M-RoPE 11/11/10) in the QSA layers; none in the Gated DeltaNet layers");
+    assert.equal(positionsSummary(archOf("Qwen__Qwen3-Next-80B-A3B-Instruct")), "Partial RoPE in the full attention layers; none in the Gated DeltaNet layers");
+    assert.equal(positionsSummary(plain), "RoPE");
+    assert.equal(positionsSummary(archOf("upstage__Solar-Open2-250B")), "NoPE", "KDA's code was not read for this");
+  });
+});
 
 describe("names", () => {
   it("names Qwen4's softmax layers QSA from the config alone, as the side panel's heading and the layer ruler say them", () => {

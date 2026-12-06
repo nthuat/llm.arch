@@ -64,8 +64,15 @@ describe("the figure", () => {
     const svg = renderSvg(archOf("Qwen__Qwen4-35B-A3B"), { layer: 3 });
     assert.equal(W, 1180);
     assert.match(svg, /width="1180"/);
-    for (const k of ["LAYERS", "HIDDEN", "HEADS", "EXPERTS", "VOCAB", "CONTEXT", "WEIGHTS"]) assert.match(svg, new RegExp(`>${k}<`));
+    for (const k of ["LAYERS", "HIDDEN", "QSA HEADS", "EXPERTS", "VOCAB", "CONTEXT", "WEIGHTS"]) assert.match(svg, new RegExp(`>${k}<`));
     assert.match(svg, /COLOUR = OPERATION|used by one token/);
+  });
+
+  it("names the kind its head counts hold for when the layers mix linear and softmax attention", () => {
+    const cell = (id) => /<text[^>]*>([^<]*HEADS)<\/text>\s*<text[^>]*>([^<]*)<\/text>/.exec(renderSvg(archOf(id), { layer: 0 })).slice(1).join(" ");
+    assert.equal(cell("Qwen__Qwen4-35B-A3B"), "QSA HEADS 16 q · 2 kv × 256", "the 30 Gated DeltaNet layers have 16 q/k and 32 v heads of 128");
+    assert.equal(cell("Qwen__Qwen3-Next-80B-A3B-Instruct"), "GQA HEADS 16 q · 2 kv × 256");
+    assert.equal(cell("Qwen__Qwen3-0.6B"), "HEADS 16 q · 8 kv × 128");
   });
 
   it("says in its header that the vision tower feeds the token path and the MTP head is off it", () => {

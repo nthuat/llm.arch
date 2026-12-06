@@ -1,7 +1,7 @@
 // DOM for the detail panel. All text goes through textContent, so HF-supplied strings cannot inject markup.
 import { PARTS, configEntries, drawnParts, fmtInt, fmtParams, totalParams } from "./arch.js";
 import { formatLayers } from "./mechanisms.js";
-import { kindName } from "./names.js";
+import { attentionSummary, kindName, positionsSummary } from "./names.js";
 
 export function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -67,11 +67,6 @@ function totalsLine(arch) {
   return `Model: ${fmtParams(total)} params = ${detail}. Active per token (core only): ${fmtParams(activeCore)}.${quant}`;
 }
 
-function attentionRow({ attn, dims: d }) {
-  if (attn === "MLA") return `MLA, ${d.heads} heads, KV latent ${d.kvLatent}, q/k head dim ${d.headDim}, v head dim ${d.vHeadDim}`;
-  return `${attn}, ${d.heads} Q / ${d.kvHeads} KV heads, head dim ${d.headDim}`;
-}
-
 const factLabel = (key) => key.replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`);
 const factText = (key, value) => (typeof value !== "number" ? String(value) : /params/i.test(key) ? fmtParams(value) : fmtInt(value));
 
@@ -93,7 +88,7 @@ function overview(arch) {
   const d = arch.dims;
   const rows = [
     ["hidden size", fmtInt(d.hidden)], ["layers", `${d.layers}${arch.loops > 1 ? ` (looped ×${arch.loops})` : ""}`],
-    ["attention", attentionRow(arch)], ["positions", arch.pos],
+    ["attention", attentionSummary(arch)], ["positions", positionsSummary(arch)],
     ["vocabulary", fmtInt(d.vocab)], ["context", d.context ? fmtInt(d.context) : "not in config"],
     ["feed-forward", arch.moe ? `MoE, ${arch.moe.topK} of ${arch.moe.experts} experts` : `dense, ${d.ffnDim ? fmtInt(d.ffnDim) : "?"}`],
   ];

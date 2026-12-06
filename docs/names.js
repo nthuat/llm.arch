@@ -43,6 +43,46 @@ export function attnNames(arch, type) {
   return { long: ATTN_LONG[arch.attn] ?? "Attention", short: hasSliding ? "Full attention" : arch.attn };
 }
 
+const linearOf = (arch) => coveringMechanism(arch, "linear_attention", "gated_deltanet") ?? coveringMechanism(arch, "linear_attention", "kimi_delta_attention");
+/** The attention kinds a hybrid model mixes, linear first as the ruler lists them; null for a model with one kind of attention head. */
+const hybridKinds = (arch) => (arch.layers.some((l) => l.attnType === "linear_attention") && arch.layers.some((l) => l.attnType !== "linear_attention") ? kindLegend(arch) : null);
+const softmaxHeads = ({ attn, dims: d }) => (attn === "MLA"
+  ? `MLA, ${d.heads} heads, KV latent ${d.kvLatent}, q/k head dim ${d.headDim}, v head dim ${d.vHeadDim}`
+  : `${attn}, ${d.heads} Q / ${d.kvHeads} KV heads, head dim ${d.headDim}`);
+
+/**
+ * The overview's attention row. The config's head counts hold only for the softmax layers, so a hybrid model names each kind with its
+ * layer count, and its linear layers with their own heads.
+ */
+export function attentionSummary(arch) {
+  const kinds = hybridKinds(arch);
+  if (!kinds) return softmaxHeads(arch);
+  const linear = linearOf(arch)?.facts ?? {};
+  const u = (x) => x ?? "?";
+  const heads = linear.qkHeads ? `${linear.qkHeads} q/k and ${u(linear.vHeads)} v heads of ${u(linear.vHeadDim)}` : linear.heads ? `${linear.heads} heads of ${u(linear.headDim)}` : null;
+  return kinds.map((k) => `${k.name} ×${k.count}: ${k.type === "linear_attention" ? heads ?? "heads not known" : softmaxHeads(arch)}`).join("; ");
+}
+
+/** The overview's positions row: the scheme, M-RoPE's sections, and where a hybrid model's linear layers have no positions at all. */
+export function positionsSummary(arch) {
+  const pRope = arch.mechanisms.find((m) => m.id === "partial_rope");
+  const mrope = pRope?.facts.mropeSection ? ` (M-RoPE ${pRope.facts.mropeSection})` : "";
+  const kinds = hybridKinds(arch);
+  const gdn = coveringMechanism(arch, "linear_attention", "gated_deltanet");
+  // The Gated DeltaNet code (Qwen4, Qwen3-Next) applies no rotary embedding; the other linear kinds keep the plain row.
+  if (!kinds || !gdn || arch.pos === "NoPE") return `${arch.pos}${mrope}`;
+  const name = (type) => kinds.find((k) => k.type === type)?.name;
+  const softmax = kinds.filter((k) => k.type !== "linear_attention").map((k) => k.name).join(" and ");
+  return `${arch.pos}${mrope} in the ${softmax} layers; none in the ${name("linear_attention")} layers`;
+}
+
+/** What the figure's header calls the head counts: in a hybrid model they hold only for the softmax kind, so the key names it. */
+export function headsKey(arch) {
+  const kinds = hybridKinds(arch);
+  const softmax = kinds?.filter((k) => k.type !== "linear_attention") ?? [];
+  return softmax.length === 1 ? `${attnNames(arch, softmax[0].type).short} HEADS` : "HEADS";
+}
+
 /** What a thumbnail writes on its attention box: at most six characters, such as GQA, GDN, QSA or SWA. */
 export function attnTag(arch, type) {
   if (type === "linear_attention") return (coveringMechanism(arch, type, "gated_deltanet") ?? coveringMechanism(arch, type, "kimi_delta_attention"))?.short ?? "Linear";

@@ -2,7 +2,7 @@
 // Every part is measured first and placed here; nothing draws by reading state another part left behind.
 import { fmtInt, fmtParams, totalParams } from "./arch.js";
 import { iconOf } from "./icon.js";
-import { attnNames } from "./names.js";
+import { attnNames, headsKey } from "./names.js";
 import { PANEL_W, panelsOf } from "./panels.js";
 import { STEP_AT, stackOf } from "./stack.js";
 import { FONT, THEMES, kindColor, f1, line, monoW, rect, rich, sansW, text, tint, wash } from "./svg.js";
@@ -35,7 +35,7 @@ function header(T, arch, title) {
   out.push(rich(T, MARGIN, 80, [paramsLine(arch), ...extra.filter(Boolean)].join(" · "), { size: 14 }));
   const cells = [
     ["LAYERS", fmtInt(d.layers)], ["HIDDEN", fmtInt(d.hidden)],
-    ["HEADS", arch.attn === "MLA" ? `${d.heads} · latent ${d.kvLatent ?? "?"}` : `${d.heads} q · ${d.kvHeads} kv × ${d.headDim}`],
+    [headsKey(arch), arch.attn === "MLA" ? `${d.heads} · latent ${d.kvLatent ?? "?"}` : `${d.heads} q · ${d.kvHeads} kv × ${d.headDim}`],
     ["EXPERTS", m ? `${m.experts} · top ${m.topK}${m.shared ? ` + ${m.shared}` : ""}` : "dense"],
     ["VOCAB", fmtInt(d.vocab)], ["CONTEXT", d.context ? fmtInt(d.context) : "?"], ["WEIGHTS", arch.quant ? arch.quant.method.toUpperCase() : "BF16"],
   ];
