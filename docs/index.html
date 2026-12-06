@@ -17,8 +17,6 @@
   let theme = null;
   try { theme = localStorage.getItem("theme"); } catch {}
   document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
-  // A shared link loads a model at once: let CSS show the loading card now, before app.js has loaded. app.js clears it.
-  if (new URLSearchParams(location.search).get("model")) document.documentElement.dataset.boot = "";
 })();
 </script>
 <meta name="description" content="See inside any Hugging Face model: paste a link and explore its architecture diagram, config and tensors. No weights are downloaded.">
@@ -122,11 +120,8 @@ button.primary.quiet:not(:disabled):hover { background: var(--card); filter: non
 .msg.error { background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-border); }
 .msg.note { background: var(--note-bg); color: var(--note-fg); border: 1px solid var(--note-border); }
 .msg.progress { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* spoken, not shown: the loading card is the picture */
-.load-slot { display: none; }
-.load-slot.on, html[data-boot] .load-slot { display: block; }
-.load { max-width: 560px; margin: 16px auto 0; padding: 20px 22px 18px; border: 1px solid var(--border-strong); border-radius: 16px; background: var(--card-solid); box-shadow: 0 18px 50px -16px var(--shadow-pop); }
-.load-slot.over { position: sticky; top: 16px; height: 0; z-index: 5; }
-.load-slot.over .load { margin-top: 28px; }
+.load { width: min(560px, 100% - 32px); max-width: none; margin: auto; padding: 20px 22px 18px; border: 1px solid var(--border-strong); border-radius: 16px; background: var(--card-solid); color: var(--fg); box-shadow: 0 24px 70px -18px var(--shadow-pop); }
+.load::backdrop { background: color-mix(in srgb, var(--bg, #000) 62%, transparent); backdrop-filter: blur(3px); }
 .load-title { margin: 0; font-size: 18px; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .load-title b { background: var(--brand); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .load-adapter { margin: 6px 0 0; font-size: 13px; color: var(--note-fg); }
@@ -141,10 +136,12 @@ button.primary.quiet:not(:disabled):hover { background: var(--card); filter: non
 .load-count { font: 12.5px var(--mono); color: var(--hot); }
 .load-bar { grid-column: 2 / 4; height: 6px; margin-top: 8px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .load-bar b { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--brand); }
-.load-why { margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
-main[aria-busy="true"] { opacity: 0.38; filter: saturate(0.5); pointer-events: none; user-select: none; }
+.load-foot { display: flex; gap: 16px; align-items: center; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.load-why { margin: 0; flex: 1; font-size: 12.5px; color: var(--muted); }
+.load-foot button { flex: none; padding: 6px 14px; font-size: 13px; }
 @media (prefers-reduced-motion: no-preference) {
-  main { transition: opacity 0.2s, filter 0.2s; }
+  .load[open] { animation: pop 0.18s ease-out; }
+  .load[open]::backdrop { animation: fade 0.18s ease-out; }
   .load-bar b { transition: width 0.2s ease-out; }
   .load-steps li[data-state="active"] i { animation: breathe 0.9s ease-in-out infinite alternate; }
 }
@@ -347,6 +344,8 @@ table.tensors td.num { text-align: right; white-space: nowrap; color: var(--bran
 @keyframes pulse { from { transform: scale(0.6); opacity: 0.9; } to { transform: scale(2.2); opacity: 0; } }
 @keyframes breathe { from { opacity: 0.35; } to { opacity: 0.8; } }
 @keyframes rise { from { opacity: 0.4; transform: translateY(3px); } }
+@keyframes fade { from { opacity: 0; } }
+@keyframes pop { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
 @media (max-width: 1100px) {
   .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -393,7 +392,6 @@ table.tensors td.num { text-align: right; white-space: nowrap; color: var(--bran
     <button class="primary" type="submit" id="draw"><span class="idle">Draw architecture</span><span class="busy">Drawing…</span></button>
   </form>
   <div class="chips" id="chips"><span>Try:</span></div>
-  <div class="msg progress" id="progress" role="status" aria-live="polite"></div>
   <div class="msg error" id="error" role="alert"></div>
   <div class="msg note" id="notes"></div>
   <section class="gallery" id="gallery" aria-labelledby="gallery-title" hidden>
@@ -401,21 +399,22 @@ table.tensors td.num { text-align: right; white-space: nowrap; color: var(--bran
     <p class="gallery-note" id="gallery-note"></p>
     <div class="gallery-grid" id="gallery-grid"></div>
   </section>
-  <div class="stagewrap">
-  <div class="load-slot" id="load-slot">
-    <section class="load" id="loading" aria-hidden="true">
-      <h2 class="load-title">Reading <b id="load-repo">this model</b></h2>
-      <p class="load-adapter" id="load-adapter"></p>
-      <ol class="load-steps">
-        <li data-step="lookup" data-state="active"><i></i><span>Look up the repo</span></li>
-        <li data-step="config" data-state="waiting"><i></i><span>Read config.json</span></li>
-        <li data-step="headers" data-state="waiting"><i></i><span>Read the safetensors headers</span><em class="load-count" id="load-count"></em><div class="load-bar"><b id="load-fill"></b></div></li>
-        <li data-step="draw" data-state="waiting"><i></i><span>Draw the diagram</span></li>
-      </ol>
+  <dialog class="load" id="loading" aria-labelledby="load-title">
+    <h2 class="load-title" id="load-title">Reading <b id="load-repo">this model</b></h2>
+    <p class="load-adapter" id="load-adapter"></p>
+    <ol class="load-steps">
+      <li data-step="lookup" data-state="active"><i></i><span>Look up the repo</span></li>
+      <li data-step="config" data-state="waiting"><i></i><span>Read config.json</span></li>
+      <li data-step="headers" data-state="waiting"><i></i><span>Read the safetensors headers</span><em class="load-count" id="load-count"></em><div class="load-bar"><b id="load-fill"></b></div></li>
+      <li data-step="draw" data-state="waiting"><i></i><span>Draw the diagram</span></li>
+    </ol>
+    <div class="load-foot">
       <p class="load-why">Only the header of each safetensors file is read, a few KB. The weights are never downloaded.</p>
-    </section>
-    <script>{ const m = new URLSearchParams(location.search).get("model"); if (m) { document.getElementById("load-repo").textContent = m; document.getElementById("model-input").value = m; } }</script>
-  </div>
+      <button type="button" id="load-cancel">Cancel</button>
+    </div>
+    <div class="msg progress" id="progress" role="status" aria-live="polite"></div>
+  </dialog>
+  <script>{ const m = new URLSearchParams(location.search).get("model"); if (m) { document.getElementById("load-repo").textContent = m; document.getElementById("model-input").value = m; document.getElementById("loading").showModal(); } }</script>
   <main id="main" hidden>
     <section aria-label="Architecture diagram">
       <div class="toolbar">
@@ -447,7 +446,6 @@ table.tensors td.num { text-align: right; white-space: nowrap; color: var(--bran
       <aside id="panel" aria-live="polite"></aside>
     </div>
   </main>
-  </div>
 </div>
 <script type="module" src="app.js"></script>
 </body>

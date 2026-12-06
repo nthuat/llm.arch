@@ -32,7 +32,7 @@ const el = {
   form: $("form"), input: $("model-input"), draw: $("draw"), chips: $("chips"), progress: $("progress"), error: $("error"),
   notes: $("notes"), main: $("main"), title: $("title-input"), strip: $("strip"), legend: $("legend"),
   gallery: $("gallery"), galleryTitle: $("gallery-title"), galleryNote: $("gallery-note"), galleryGrid: $("gallery-grid"),
-  loadSlot: $("load-slot"), loadRepo: $("load-repo"), loadAdapter: $("load-adapter"), loadCount: $("load-count"), loadFill: $("load-fill"),
+  loading: $("loading"), loadCancel: $("load-cancel"), loadRepo: $("load-repo"), loadAdapter: $("load-adapter"), loadCount: $("load-count"), loadFill: $("load-fill"),
   designs: $("designs"), ruler: $("ruler"), preview: $("preview"),
   diagram: $("diagram"), panel: $("panel"), share: $("share-url"), modes: document.querySelectorAll("[data-mode]"),
 };
@@ -41,6 +41,7 @@ let state = { model: null, layer: 0, part: null, title: "", mode: "explore", ste
 let session = null; // { source, arch } for state.model
 let journey = null; // step-mode steps, totals and clamped step index for the current render
 let loadId = 0;
+let loadTimer = 0;
 const narrow = matchMedia("(max-width: 900px)"); // the same breakpoint the stylesheet stacks the page at
 const canHover = matchMedia("(hover: hover)");
 const thumbs = new WeakMap(); // arch -> Map(page theme + design key -> thumbnail svg)
@@ -395,7 +396,7 @@ function syncDraw() {
 
 /** Show where the load has got to on the card: the step states, the shard bar, and which repo is being read. */
 function drawLoading(progress) {
-  for (const { id, state } of stepStates(progress)) el.loadSlot.querySelector(`[data-step="${id}"]`).dataset.state = state;
+  for (const { id, state } of stepStates(progress)) el.loading.querySelector(`[data-step="${id}"]`).dataset.state = state;
   if (progress.phase !== "draw") {
     el.loadRepo.textContent = progress.repo;
     el.loadAdapter.textContent = progress.adapter ? `${progress.adapter} is a LoRA adapter, so this reads its base model.` : "";
@@ -404,20 +405,27 @@ function drawLoading(progress) {
   el.loadFill.style.width = `${barFraction(progress) * 100}%`;
 }
 
-/** The card goes over a diagram already on screen, which dims and stops taking input, so the old model is not read as the new one. */
+/** The card opens as a modal over the page, so nothing behind it, an old diagram included, is read as the new model. A load that ends within 200 ms never opens it. */
 function showLoading() {
-  const switching = !el.main.hidden;
-  el.loadSlot.classList.add("on");
-  el.loadSlot.classList.toggle("over", switching);
-  el.main.toggleAttribute("inert", switching);
-  el.main.setAttribute("aria-busy", String(switching));
+  clearTimeout(loadTimer);
+  if (!el.loading.open) loadTimer = setTimeout(() => el.loading.showModal(), 200);
 }
 
 function hideLoading() {
-  el.loadSlot.classList.remove("on", "over");
-  delete document.documentElement.dataset.boot;
-  el.main.removeAttribute("inert");
-  el.main.removeAttribute("aria-busy");
+  clearTimeout(loadTimer);
+  el.loading.close();
+}
+
+/** Drop the load on screen and leave the page as it was before it began: the old diagram, or the gallery. */
+function cancelLoad() {
+  loadId++;
+  hideLoading();
+  showMessage(el.progress, "");
+  writeUrl();
+  if (!session) startGallery();
+  document.body.dataset.ready = "1";
+  el.draw.disabled = false;
+  syncDraw();
 }
 
 async function load(input, view) {
@@ -516,6 +524,8 @@ function moveLayer(delta, container) {
 
 function wireEvents() {
   el.input.addEventListener("input", syncDraw);
+  el.loadCancel.addEventListener("click", cancelLoad);
+  el.loading.addEventListener("cancel", cancelLoad); // Escape
   el.galleryGrid.addEventListener("click", async (e) => {
     const link = e.target.closest("a[data-repo]");
     // Modified clicks keep the link's own job: open it in a new tab.
