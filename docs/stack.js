@@ -1,0 +1,417 @@
+// Pure: the model column, bottom to top. Token ids, the embedding, the decoder blocks, the final norm and the LM head.
+// The selected layer's run of blocks is drawn in full, every other run as one short block that a click draws in full.
+// Measured first, then drawn: stackOf lays the column out in its own coordinates, with the top-left corner at (0, 0).
+import { fmtInt, normKind } from "./arch.js";
+import { collect, looksAt } from "./looks.js";
+import { attnNames, glossOf } from "./names.js";
+import { FONT, THEMES, arrowUp, clickable, esc, f1, kindColor, line, monoW, pill, rect, text, tint, wash } from "./svg.js";
+
+/** The column's width, and where its centre line runs. */
+export const COLUMN_W = 376;
+const CX = COLUMN_W / 2;
+const BLOCK_W = 340;
+const BOX_W = 240;
+const NORM_W = 176;
+const FINAL_W = 172;
+const SIDE = { x: CX + BOX_W / 2 + 6, w: 94, h: 42 }; // the MTP head and the vision tower, off to the right of the main path
+export const STACK_W = SIDE.x + SIDE.w;
+const MAX_RUNS = 6;
+const RUN_GAP = 22;
+/** Where the step-through view puts the column, below its heading: the geometry stage.js reads is in that frame. */
+export const STEP_AT = { x: 40, y: 95 };
+const STEP_W = 1180;
+/** How far below the token ids label the step view's first arrow starts, and the room the canvas leaves under that. */
+const TOK_TAIL = 18;
+
+// ---------- the runs of blocks ----------
+
+/** @typedef {{ start: number, count: number, attnType: string, mlpType: string }} Run */
+
+/** The layers as runs of the same block, and how many times that run list repeats. */
+export function blockRuns(arch) {
+  const sig = (l) => `${l.attnType}|${l.mlpType}`;
+  const runsOf = (layers) => layers.reduce((runs, l) => {
+    const last = runs.at(-1);
+    if (last && last.attnType === l.attnType && last.mlpType === l.mlpType) last.count++;
+    else runs.push({ start: l.index, count: 1, attnType: l.attnType, mlpType: l.mlpType });
+    return runs;
+  }, []);
+  const period = arch.pattern?.cycle.length;
+  if (period && arch.layers.every((l, i) => sig(l) === sig(arch.layers[i % period]))) {
+    return { repeat: arch.pattern.repeat, period, runs: runsOf(arch.layers.slice(0, period)) };
+  }
+  return { repeat: 1, period: arch.layers.length, runs: runsOf(arch.layers) };
+}
+
+/** The runs to draw: all of them when there are few, else the selected run with its neighbours and a fold for each stretch left out. */
+function segmentsOf(runs, selected) {
+  if (runs.length <= MAX_RUNS) return runs.map((run) => ({ run }));
+  const at = runs.indexOf(selected);
+  const out = [];
+  let hidden = 0;
+  runs.forEach((run, i) => {
+    if (Math.abs(i - at) > 1) { hidden++; return; }
+    if (hidden) out.push({ fold: hidden });
+    hidden = 0;
+    out.push({ run });
+  });
+  if (hidden) out.push({ fold: hidden });
+  return out;
+}
+
+const runLayers = (run) => (run.count === 1 ? `layer ${run.start}` : `layers ${run.start}–${run.start + run.count - 1}`);
+
+// ---------- drawing pieces ----------
+
+/** n parallel residual lines centred on x. */
+function bundle(T, x, y1, y2, count) {
+  if (count === 1) return line(x, y1, x, y2, T.op.resid, 1.2);
+  return Array.from({ length: count }, (_, i) => {
+    const dx = (i - (count - 1) / 2) * 2.8;
+    return line(x + dx, y1, x + dx, y2, tint(T.op.resid, 0.85), 0.85);
+  }).join("");
+}
+
+/** An orthogonal polyline moved sideways by d, for the parallel lines of a skip. */
+function offsetPath(pts, d) {
+  const normals = pts.slice(1).map((p, i) => {
+    const dx = p[0] - pts[i][0];
+    const dy = p[1] - pts[i][1];
+    const len = Math.hypot(dx, dy) || 1;
+    return [-dy / len, dx / len];
+  });
+  return pts.map((p, i) => {
+    const a = normals[Math.max(0, i - 1)];
+    const b = normals[Math.min(normals.length - 1, i)];
+    const [nx, ny] = i === 0 ? b : i === pts.length - 1 ? a : [a[0] + b[0], a[1] + b[1]];
+    return [p[0] + nx * d, p[1] + ny * d];
+  });
+}
+
+function skip(T, pts, count) {
+  const paths = count === 1 ? [pts] : Array.from({ length: count }, (_, i) => offsetPath(pts, (i - (count - 1) / 2) * 2.8));
+  const stroke = count === 1 ? T.op.resid : tint(T.op.resid, 0.9);
+  return paths.map((ps) => `<path d="M${ps.map((p) => `${f1(p[0])} ${f1(p[1])}`).join(" L")}" fill="none" stroke="${stroke}" stroke-width="${count === 1 ? 1.2 : 0.85}"/>`).join("");
+}
+
+const add = (T, x, y) => `<circle cx="${x}" cy="${f1(y)}" r="8" fill="${T.paper}" stroke="${T.muted}" stroke-width="1.1"/>${line(x - 4.5, y, x + 4.5, y, T.muted, 1.2)}${line(x, y - 4.5, x, y + 4.5, T.muted, 1.2)}`;
+
+/** A small rounded label on an edge. `parts` are [text, fill, weight]. Its centre line is y. */
+function tab(T, x, y, parts, stroke = T.hair2) {
+  const w = parts.reduce((a, [s]) => a + monoW(s, FONT.label), 0) + 14;
+  const spans = parts.map(([s, fill, weight]) => `<tspan fill="${fill}" font-weight="${weight ?? 400}">${esc(s)}</tspan>`).join("");
+  return { w, svg: rect(x, y - 9, w, 18, { fill: T.paper, stroke, rx: 9 }) + `<text x="${f1(x + 7)}" y="${f1(y + 4)}" font-family="${T.mono}" font-size="${FONT.label}">${spans}</text>` };
+}
+
+/**
+ * One box of the stack: a rounded rectangle in the part's colour with a title, and under it a mono sub-label and a plain gloss.
+ * With no sub-label the title is centred in a one-line box.
+ */
+function box(T, { cx = CX, top, w, h, color, title, sub, gloss, strong = false, dash = "" }) {
+  const out = [rect(cx - w / 2, top, w, h, { fill: wash(T, color, strong ? 0.1 : 0.07), stroke: tint(color, strong ? 0.85 : 0.6), sw: strong ? 1.2 : 1, rx: 8, dash })];
+  if (!sub) {
+    out.push(text(T, cx, top + h / 2 + 4.5, title, { size: 12, weight: 500, anchor: "middle", fill: color }));
+  } else {
+    out.push(text(T, cx, top + 19, title, { size: 13.5, weight: 700, anchor: "middle" }));
+    out.push(text(T, cx, top + 35, sub, { size: FONT.label, mono: true, anchor: "middle", fill: T.muted }));
+    if (gloss) out.push(text(T, cx, top + 53, gloss, { size: FONT.sentence, anchor: "middle", fill: T.quiet }));
+  }
+  return out.join("");
+}
+
+// ---------- the column ----------
+
+/**
+ * @typedef {Object} Stack
+ * The model column, measured, in its own coordinates.
+ * @property {number} w
+ * @property {number} h
+ * @property {string} svg
+ * @property {{ cx: number, width: number, height: number, blocks: Record<string, number[]>, hops: Record<string, number[]>, skips: Record<string, string> }} geometry
+ *   The step-through contract: blocks[waypoint] = [cx, cy, w, h], hops[waypoint] = [fromY, toY] along x = cx, skips = { add1: pathD, add2: pathD }.
+ * @property {Record<"attn" | "ffn" | "norm1", { x: number, y: number, h: number }>} anchors  where a panel's connector leaves the part's right edge
+ */
+
+/**
+ * The column for layer `layerIndex`. `glosses`: write a plain sentence inside each box. `selected`: the part to ring.
+ * `interactive`: make the parts and the short blocks clickable.
+ * @returns {Stack}
+ */
+export function stackOf(arch, layerIndex, T, { glosses = true, selected = null, interactive = true } = {}) {
+  const layer = arch.layers[layerIndex] ?? arch.layers[0];
+  const first = drawStack(arch, layer, T, { glosses, selected, interactive }, 0);
+  const drawn = drawStack(arch, layer, T, { glosses, selected, interactive }, -first.top);
+  return { ...drawn, w: drawn.hasSides ? STACK_W : COLUMN_W, h: -first.top };
+}
+
+/** Draw the column with the bottom of the token-ids label at y = `bottom`. The top comes out negative on the first pass, which sets where the second one starts. */
+function drawStack(arch, layer, T, { glosses, selected, interactive }, bottom) {
+  const d = arch.dims;
+  const norm = normKind(arch);
+  const looks = looksAt(arch, layer.index);
+  const streams = looks.map(({ m, look, ctx }) => look.streams?.(m, ctx)).find(Boolean) ?? null;
+  const lines = streams ? streams.n ?? 3 : 1;
+  const words = glosses ? glossOf(arch, layer.index) : {};
+  const info = blockRuns(arch);
+  const pos = info.repeat > 1 ? layer.index % info.period : layer.index;
+  const selectedRun = info.runs.find((r) => pos >= r.start && pos < r.start + r.count);
+  const geo = { blocks: {}, hops: {}, skips: {} };
+  const anchors = {};
+  const svg = [];
+  const part = (id, r, inner) => (interactive ? clickable(T, id, selected, r, inner) : inner);
+  const own = (id, top, w, hh, content) => part(id, { x: CX - w / 2, y: top, w, h: hh }, content);
+  const waypoint = (id, cy, w, h) => { geo.blocks[id] = [CX, cy, w, h]; };
+  const bun = (y1, y2) => bundle(T, CX, y1, y2, lines);
+  const mute = (y1, y2) => line(CX, y1, CX, y2, T.muted, 1.1);
+  const up = (y1, y2) => mute(y1, y2) + arrowUp(CX, y2, T.muted); // a main-path arrow from y1 up to a box whose bottom edge is y2
+  const h = (base) => base + (glosses ? 18 : 0);
+  let hasSides = false;
+
+  // token ids, then the embedding
+  const tokTop = bottom - 20;
+  svg.push(rect(CX - 46, tokTop, 92, 20, { fill: T.paper, stroke: T.hair2, rx: 10 }) + text(T, CX, tokTop + 14, "token ids", { size: FONT.label, mono: true, fill: T.quiet, anchor: "middle" }));
+  waypoint("tok", tokTop + 10, 92, 20);
+  geo.hops.tok = [bottom + TOK_TAIL, bottom];
+  const embH = h(46);
+  const embTop = tokTop - 22 - embH;
+  const embSub = `${fmtInt(d.vocab)} × ${fmtInt(d.hidden)}${collect(arch, layer.index, "embed").join("")}`;
+  svg.push(up(tokTop, embTop + embH));
+  svg.push(own("embed", embTop, BOX_W, embH, box(T, { top: embTop, w: BOX_W, h: embH, color: T.op.embed, title: "Token embedding", sub: embSub, gloss: words.embed, strong: true })));
+  waypoint("embed", embTop + embH / 2, BOX_W, embH);
+  geo.hops.embed = [tokTop, embTop + embH];
+
+  // the decoder blocks, in a container when they repeat or loop
+  const container = info.repeat > 1 || arch.loops > 1;
+  const under = [];
+  let y = embTop;
+  let cBottom = 0;
+  if (container) { cBottom = y - 28; svg.push(bun(y, cBottom)); y = cBottom - 18; } else { svg.push(bun(y, y - 28)); y -= 28; }
+  const c = { looks, streams, lines, norm, words, glosses, own, bun, up, mute, h, below: embTop };
+  segmentsOf(info.runs, selectedRun).forEach((seg, i) => {
+    if (i > 0) { svg.push(bun(y, y - RUN_GAP)); y -= RUN_GAP; }
+    if (seg.fold) {
+      const label = `+ ${seg.fold} more block${seg.fold === 1 ? "" : "s"} · see the layer ruler`;
+      const w = monoW(label, FONT.label) + 16;
+      svg.push(bun(y, y - 24), rect(CX - w / 2, y - 21, w, 18, { fill: T.paper, stroke: T.hair2, rx: 9 }) + text(T, CX, y - 8.5, label, { size: FONT.label, mono: true, fill: T.quiet, anchor: "middle" }));
+      y -= 24;
+    } else if (seg.run === selectedRun) {
+      const block = fullBlock(arch, layer, T, { ...c, run: seg.run, b: y });
+      svg.push(block.svg);
+      Object.assign(geo.blocks, block.blocks);
+      Object.assign(geo.hops, block.hops);
+      Object.assign(geo.skips, block.skips);
+      Object.assign(anchors, block.anchors);
+      y = block.top;
+    } else {
+      const block = shortBlock(arch, T, { run: seg.run, b: y, lines, interactive });
+      svg.push(block.svg);
+      y = block.top;
+    }
+  });
+  if (container) {
+    const cTop = y - 30;
+    svg.push(bun(y, cTop));
+    const looped = arch.loops > 1;
+    const parts = looped
+      ? [[`${d.layers} distinct layers`, T.ink, 700], [`  · run ${arch.loops}× = ${d.layers * arch.loops}`, T.quiet]]
+      : [[`× ${info.repeat}`, T.ink, 700], [`  · ${info.repeat * info.period} layers`, T.quiet]];
+    under.push(rect(CX - COLUMN_W / 2, cTop, COLUMN_W, cBottom - cTop, { fill: T.container, stroke: T.hair2, rx: 18 }));
+    svg.push(tab(T, CX - COLUMN_W / 2 + 14, cTop, parts).svg);
+    y = cTop;
+  }
+
+  // the final norm and the head, with the MTP head and the vision tower beside them
+  const streamsNote = streams ? `${streams.short} read-out · ${norm}` : `Final ${norm}`;
+  const fnTop = y - 28 - 26;
+  svg.push(bun(y, fnTop + 26));
+  svg.push(own("final_norm", fnTop, FINAL_W, 26, box(T, { top: fnTop, w: FINAL_W, h: 26, color: T.op.norm, title: streamsNote })));
+  waypoint("final_norm", fnTop + 13, FINAL_W, 26);
+  geo.hops.final_norm = [y, fnTop + 26];
+  const hdH = h(46);
+  const hdTop = fnTop - 24 - hdH;
+  svg.push(up(fnTop, hdTop + hdH));
+  svg.push(own("head", hdTop, BOX_W, hdH, box(T, { top: hdTop, w: BOX_W, h: hdH, color: T.op.embed, title: "LM head", sub: `${fmtInt(d.hidden)} → ${fmtInt(d.vocab)}${arch.tiedEmbeddings ? " · tied" : ""}`, gloss: words.head, strong: true })));
+  waypoint("head", hdTop + hdH / 2, BOX_W, hdH);
+  geo.hops.head = [fnTop, hdTop + hdH];
+  svg.push(up(hdTop, hdTop - 24));
+  svg.push(text(T, CX, hdTop - 32, "logits", { size: FONT.label, mono: true, fill: T.quiet, anchor: "middle" }));
+  waypoint("out", hdTop - 36, 0, 0);
+  geo.hops.out = [hdTop, hdTop - 27];
+  const sides = [
+    { id: "mtp", title: "MTP head", sub: "speculative", at: hdTop + hdH / 2, from: CX + BOX_W / 2, on: arch.globals.mtp.length > 0 },
+    { id: "vision", title: "Vision tower", sub: "images", at: fnTop + 13, from: CX + FINAL_W / 2, on: arch.globals.vision.length > 0 },
+  ].filter((s) => s.on);
+  for (const s of sides) {
+    hasSides = true;
+    const top = s.at - SIDE.h / 2;
+    const inner = line(s.from, s.at, SIDE.x, s.at, T.hair2, 1, ' stroke-dasharray="3 3"')
+      + rect(SIDE.x, top, SIDE.w, SIDE.h, { fill: wash(T, T.op.embed, 0.05), stroke: tint(T.op.embed, 0.6), sw: 1, rx: 8, dash: "4 3" })
+      + text(T, SIDE.x + SIDE.w / 2, top + 18, s.title, { size: 12, weight: 600, anchor: "middle" })
+      + text(T, SIDE.x + SIDE.w / 2, top + 33, s.sub, { size: FONT.label, mono: true, anchor: "middle", fill: T.muted });
+    svg.push(part(s.id, { x: SIDE.x, y: top, w: SIDE.w, h: SIDE.h }, inner));
+  }
+
+  const top = hdTop - 44;
+  return { svg: under.join("") + svg.join(""), top, hasSides, anchors, geometry: { cx: CX, width: hasSides ? STACK_W : COLUMN_W, height: bottom - top, ...geo } };
+}
+
+// ---------- one run of blocks ----------
+
+/** The selected layer's block in full: norm, attention, add, norm, feed-forward, add, with the residual lines around them. */
+function fullBlock(arch, layer, T, c) {
+  const { looks, streams, lines, norm, words, glosses, own, bun, up, mute, h, run, b } = c;
+  const d = arch.dims;
+  const color = kindColor(T, layer.attnType);
+  const names = attnNames(arch, layer.attnType);
+  const tags = collect(arch, layer.index, "tag");
+  const rows = collect(arch, layer.index, "rows");
+  const post = (after) => rows.find((r) => r.after === after);
+  const moe = layer.mlpType === "moe" && arch.moe;
+  const attnSub = attnSubOf(arch, layer, looks);
+  const ffnTitle = moe ? "Mixture of experts" : `Feed-forward · ${d.act === "silu" ? "SwiGLU" : d.act}`;
+  const ffnSub = moe ? `${arch.moe.experts} experts · top ${arch.moe.topK}${arch.moe.shared ? ` + ${arch.moe.shared} shared` : ""}` : `${fmtInt(d.hidden)} → ${fmtInt(d.ffnDim ?? 0)} → ${fmtInt(d.hidden)}`;
+  const readLabel = streams ? `${streams.short} ${streams.read} · ${norm}` : norm;
+  const out = [];
+  const geo = { blocks: {}, hops: {}, skips: {} };
+  const waypoint = (id, cy, w, hh) => { geo.blocks[id] = [CX, cy, w, hh]; };
+
+  const skipX = CX - 146;
+  const tap1 = b - 16;
+  const n1 = { top: b - 58, h: 26 };
+  const at = { h: h(50) + (tags.length ? 24 : 0) };
+  at.top = n1.top - 24 - at.h;
+  const pa = post("attn") ? { top: at.top - 22 - 26, h: 26 } : null;
+  const a1 = (pa ?? at).top - 22;
+  const tap2 = a1 - 20;
+  const n2 = { top: tap2 - 42, h: 26 };
+  const ft = { h: h(50) };
+  ft.top = n2.top - 24 - ft.h;
+  const pf = post("ffn") ? { top: ft.top - 22 - 26, h: 26 } : null;
+  const a2 = (pf ?? ft).top - 22;
+  const top = a2 - 34;
+  const H = b - top;
+
+  out.push(rect(CX - BLOCK_W / 2, top, BLOCK_W, H, { fill: T.panel, stroke: T.hair2, rx: 14 }));
+  // the residual path and the main path, bottom to top
+  out.push(bun(b, n1.top + n1.h), up(n1.top, at.top + at.h));
+  const afterAttn = pa ? [up(at.top, pa.top + pa.h), mute(pa.top, a1 + 8)] : [mute(at.top, a1 + 8)];
+  out.push(...afterAttn);
+  const sx0 = lines === 1 ? CX : CX - 4;
+  out.push(skip(T, [[sx0, tap1], [skipX, tap1], [skipX, a1], [CX - 8, a1]], lines));
+  out.push(bun(a1 - 8, n2.top + n2.h), up(n2.top, ft.top + ft.h));
+  out.push(...(pf ? [up(ft.top, pf.top + pf.h), mute(pf.top, a2 + 8)] : [mute(ft.top, a2 + 8)]));
+  out.push(skip(T, [[sx0, tap2], [skipX, tap2], [skipX, a2], [CX - 8, a2]], lines));
+  out.push(bun(a2 - 8, top));
+
+  const normBox = (id, nTop) => own(id, nTop, NORM_W, 26, box(T, { top: nTop, w: NORM_W, h: 26, color: T.op.norm, title: readLabel }));
+  out.push(normBox("norm1", n1.top));
+  out.push(own("attn", at.top, BOX_W, at.h, box(T, { top: at.top, w: BOX_W, h: at.h, color, title: names.long, sub: attnSub, gloss: words.attn, strong: true })
+    + tagRow(T, tags, color, at.top + (glosses ? 66 : 47))));
+  if (pa) out.push(box(T, { top: pa.top, w: NORM_W, h: 26, color: T.op.norm, title: post("attn").label }));
+  out.push(add(T, CX, a1));
+  out.push(normBox("norm2", n2.top));
+  out.push(own("ffn", ft.top, BOX_W, ft.h, box(T, { top: ft.top, w: BOX_W, h: ft.h, color: T.op.ffn, title: ffnTitle, sub: ffnSub, gloss: words.ffn, strong: true })));
+  if (pf) out.push(box(T, { top: pf.top, w: NORM_W, h: 26, color: T.op.norm, title: post("ffn").label }));
+  out.push(add(T, CX, a2));
+  if (streams) {
+    const label = pill(T, skipX - 18, (tap1 + n1.top) / 2 - 8, streams.n ? `${streams.n} streams` : "streams", T.op.resid);
+    out.push(label.svg, text(T, CX + 14, a1 + 4, streams.write, { size: FONT.label, mono: true, fill: T.op.resid }), text(T, CX + 14, a2 + 4, streams.write, { size: FONT.label, mono: true, fill: T.op.resid }));
+  }
+  out.push(tab(T, CX - 156, top, [[`${run.count}×`, T.ink, 700], [`  ${runLayers(run)}`, T.quiet]]).svg);
+  const drawn = [["drawn: ", T.quiet], [`layer ${layer.index}`, T.mark, 700]];
+  const drawnW = monoW(`drawn: layer ${layer.index}`, FONT.label) + 14;
+  out.push(tab(T, CX + 156 - drawnW, top, drawn, tint(T.mark, 0.5)).svg);
+
+  waypoint("norm1", n1.top + 13, NORM_W, 26);
+  waypoint("attn", at.top + at.h / 2, BOX_W, at.h);
+  waypoint("add1", a1, 16, 16);
+  waypoint("norm2", n2.top + 13, NORM_W, 26);
+  waypoint("ffn", ft.top + ft.h / 2, BOX_W, ft.h);
+  waypoint("add2", a2, 16, 16);
+  geo.hops.norm1 = [c.below, n1.top + n1.h];
+  geo.hops.attn = [n1.top, at.top + at.h];
+  geo.hops.add1 = [at.top, a1 + 8];
+  geo.hops.norm2 = [a1 - 8, n2.top + n2.h];
+  geo.hops.ffn = [n2.top, ft.top + ft.h];
+  geo.hops.add2 = [ft.top, a2 + 8];
+  geo.skips.add1 = `M${CX} ${f1(tap1)} H${skipX} V${f1(a1)} H${CX - 8}`;
+  geo.skips.add2 = `M${CX} ${f1(tap2)} H${skipX} V${f1(a2)} H${CX - 8}`;
+  const anchors = {
+    attn: { x: CX + BOX_W / 2, y: at.top, h: at.h },
+    ffn: { x: CX + BOX_W / 2, y: ft.top, h: ft.h },
+    norm1: { x: CX + NORM_W / 2, y: n1.top, h: n1.h },
+  };
+  return { svg: out.join(""), top, ...geo, anchors };
+}
+
+/** What the attention box says under its title: the head counts, or the state size for a linear layer. */
+function attnSubOf(arch, layer, looks) {
+  const d = arch.dims;
+  const mech = (id) => looks.find(({ m }) => m.id === id)?.m;
+  const gdn = mech("gated_deltanet");
+  const kda = mech("kimi_delta_attention");
+  if (gdn?.facts.qkHeads && gdn.facts.vHeads) return `${gdn.facts.qkHeads} qk · ${gdn.facts.vHeads} v heads × ${gdn.facts.vHeadDim ?? "?"}`;
+  if (kda?.facts.heads) return `${kda.facts.heads} heads × ${kda.facts.headDim ?? "?"}`;
+  if (mech("mla")) return `${d.heads} heads · latent ${d.kvLatent ?? "?"}`;
+  return `${d.heads} q · ${d.kvHeads} kv × ${d.headDim}`;
+}
+
+/** The mechanism pills, centred under the attention box's text. */
+function tagRow(T, tags, color, y) {
+  if (!tags.length) return "";
+  const widths = tags.map((t) => pill(T, 0, 0, t, color).w);
+  let x = CX - (widths.reduce((a, w) => a + w, 0) + (tags.length - 1) * 6) / 2;
+  return tags.map((t, i) => { const p = pill(T, x, y, t, color); x += widths[i] + 6; return p.svg; }).join("");
+}
+
+/** A run that is not drawn in full: one block with the attention kind on the left and the feed-forward kind on the right. */
+function shortBlock(arch, T, { run, b, lines, interactive }) {
+  const H = 58;
+  const top = b - H;
+  const names = attnNames(arch, run.attnType);
+  const color = kindColor(T, run.attnType);
+  const ffn = run.mlpType === "moe" ? "MoE" : "Dense FFN";
+  const bx = CX - BOX_W / 2;
+  const by = top + 18;
+  const bh = 28;
+  const split = Math.round(BOX_W * 0.58);
+  const out = [rect(CX - BLOCK_W / 2, top, BLOCK_W, H, { fill: T.panel, stroke: T.hair2, rx: 14 }), bundle(T, CX, b, top, lines)];
+  out.push(rect(bx, by, BOX_W, bh, { fill: T.paper, rx: 8 }));
+  out.push(`<path d="M${bx + 8} ${by} H${bx + split} V${by + bh} H${bx + 8} Q${bx} ${by + bh} ${bx} ${by + bh - 8} V${by + 8} Q${bx} ${by} ${bx + 8} ${by} Z" fill="${wash(T, color, 0.1)}"/>`);
+  out.push(`<path d="M${bx + split} ${by} H${bx + BOX_W - 8} Q${bx + BOX_W} ${by} ${bx + BOX_W} ${by + 8} V${by + bh - 8} Q${bx + BOX_W} ${by + bh} ${bx + BOX_W - 8} ${by + bh} H${bx + split} Z" fill="${wash(T, T.op.ffn, 0.08)}"/>`);
+  out.push(rect(bx, by, BOX_W, bh, { stroke: T.hair2, rx: 8 }), line(bx + split, by, bx + split, by + bh, T.hair2, 1));
+  out.push(text(T, bx + split / 2, by + 18.5, names.short, { size: 12, weight: 600, fill: color, anchor: "middle" }));
+  out.push(text(T, bx + split + (BOX_W - split) / 2, by + 18.5, ffn, { size: 12, weight: 600, fill: T.op.ffn, anchor: "middle" }));
+  out.push(tab(T, CX - 156, top, [[`${run.count}×`, T.ink, 700], [`  ${runLayers(run)}`, T.quiet]]).svg);
+  const label = `${runLayers(run)}: ${names.long}, ${run.mlpType === "moe" ? "mixture of experts" : "dense feed-forward"}. Draw layer ${run.start}.`;
+  const svg = interactive
+    ? `<g data-layer="${run.start}" role="button" tabindex="0" aria-label="${esc(label)}" style="cursor:pointer"><title>${esc(label)}</title>${out.join("")}</g>`
+    : out.join("");
+  return { svg, top };
+}
+
+// ---------- what the step-through view reads ----------
+
+const shiftPath = (d, dx, dy) => d.replace(/([MHV])([^MHV]*)/g, (_, cmd, args) => {
+  const nums = args.trim().split(/\s+/).map(Number);
+  if (cmd === "H") return `H${f1(nums[0] + dx)}`;
+  if (cmd === "V") return `V${f1(nums[0] + dy)}`;
+  return `M${f1(nums[0] + dx)} ${f1(nums[1] + dy)}`;
+});
+
+/**
+ * Where the step-through view finds the column: the stack's geometry in the frame where the view draws it (below its heading),
+ * with the canvas size. Block rectangles are [cx, cy, w, h] by waypoint, and each hop is [fromY, toY] along x = cx.
+ */
+export function columnGeometry(arch, layerIndex = 0) {
+  const stack = stackOf(arch, layerIndex, THEMES.day, { glosses: false });
+  const { x, y } = STEP_AT;
+  const g = stack.geometry;
+  const shift = (map, f) => Object.fromEntries(Object.entries(map).map(([k, v]) => [k, f(v)]));
+  return {
+    cx: g.cx + x, width: STEP_W, height: y + stack.h + TOK_TAIL + 16,
+    blocks: shift(g.blocks, ([bx, by, w, hh]) => [bx + x, by + y, w, hh]),
+    hops: shift(g.hops, ([from, to]) => [from + y, to + y]),
+    skips: shift(g.skips, (p) => shiftPath(p, x, y)),
+  };
+}

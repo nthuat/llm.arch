@@ -2,15 +2,18 @@
 // and a stage that zooms into the block the token is in and shows the operation of this step.
 // Page only. The downloads use renderSvg in diagram.js, which knows nothing about steps.
 import { fmtBytes, fmtInt } from "./arch.js";
-import { columnParts, esc, f1 } from "./diagram.js";
-import { columnGeometry } from "./layout.js";
+import { columnParts } from "./diagram.js";
 import { WAYPOINTS, sceneFor, trailFor } from "./scene.js";
+import { columnGeometry } from "./stack.js";
+import { esc, f1 } from "./svg.js";
 
 // The stage is drawn in its own 400 x 530 space with text sized for a phone, then scaled up beside the column on a wide screen.
 const SW = 400;
 const SH = 530;
 const WIDE = { x: 590, y: 20, scale: 1.42 }; // beside the column and level with the title, so the whole stage fits a laptop screen
-const COMPACT = { width: 420, pad: 10, columnDx: -6, columnDy: SH + 20 - 85 };
+// The column's own frame starts at x = 40, so the compact view moves it back 34 to fit its widest part (the MTP head) in the 420.
+const COMPACT = { width: 420, pad: 10, columnDx: -34, columnDy: SH + 20 - 95 };
+const WIDE_BOTTOM = WIDE.y + SH * WIDE.scale + 24; // the stage's bottom edge, which a short column must still leave room for
 const SPINE = 200;
 const MONO_CHAR = 0.6; // advance of a monospace glyph, in ems
 
@@ -546,7 +549,7 @@ export function renderStepSvg(arch, { layer = 0, title, steps, idx, pos, compact
   const column = `<g class="column" opacity="0.85">${base.column}</g>${trailOverlay(trail, geo)}`;
   const [w, h, body] = compact
     ? [COMPACT.width, geo.height - 25 + COMPACT.columnDy + 15, `<g transform="translate(${COMPACT.pad},${COMPACT.pad})">${stage(scene, ctx)}</g><g transform="translate(${COMPACT.columnDx},${COMPACT.columnDy})">${column}</g>`]
-    : [geo.width, geo.height, `${base.heading}${column}${leader(trail, geo)}<g transform="translate(${WIDE.x},${WIDE.y}) scale(${WIDE.scale})">${stage(scene, ctx)}</g>`];
+    : [geo.width, Math.max(geo.height, WIDE_BOTTOM), `${base.heading}${column}${leader(trail, geo)}<g transform="translate(${WIDE.x},${WIDE.y}) scale(${WIDE.scale})">${stage(scene, ctx)}</g>`];
   return `<svg xmlns="http://www.w3.org/2000/svg" class="step-view" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" data-scene="${scene.kind}" data-step="${esc(steps[idx].id)}">`
     + `<defs>${base.defs}${stepDefs()}</defs><rect width="${w}" height="${h}" fill="${T.paper}"/>${body}</svg>`;
 }

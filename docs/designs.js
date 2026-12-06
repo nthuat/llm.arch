@@ -1,8 +1,8 @@
 // Pure: which layers draw the same diagram, what sets each group apart, and what changes between two layers.
 // Two layers share a design when they have the same attention and feed-forward type and the same
 // drawn mechanisms (the ones that have an effect on the diagram) in force.
-import { EFFECTS, kindName } from "./effects.js";
-import { ATTN_TYPE } from "./layout.js";
+import { LOOKS } from "./looks.js";
+import { ATTN_TYPE, kindName } from "./names.js";
 
 /** @typedef {{ key: string, attnType: string, mlpType: string, mechanisms: string[], layers: number[], label: string, traits: string[] }} Design */
 
@@ -10,7 +10,7 @@ const RECURRENT = ["gated_deltanet", "kimi_delta_attention"];
 const KNOWN = new Set([...RECURRENT, "qk_norm", "partial_rope", "sparse_attention"]);
 
 /** The mechanisms that redraw this layer: tied to certain layers, and with an effect on the diagram. */
-const drawnAt = (arch, i) => arch.mechanisms.filter((m) => m.layers?.includes(i) && EFFECTS[m.id]);
+const drawnAt = (arch, i) => arch.mechanisms.filter((m) => m.layers?.includes(i) && LOOKS[m.id] && !LOOKS[m.id].global);
 
 /** One value per question a reader asks of a layer. Equal profiles draw the same diagram. */
 function profileOf(arch, i) {

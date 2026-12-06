@@ -184,36 +184,41 @@ describe("config display", () => {
 
 describe("diagram", () => {
   const arch = buildArch(source(MOE_CFG, MOE_SHAPES));
-  it("labels the FFN and side panel by the selected layer", () => {
-    const dense = renderSvg(arch, { layer: 0, part: "ffn" });
-    const moe = renderSvg(arch, { layer: 1, part: "ffn" });
-    assert.match(dense, />Feed forward</);
-    assert.match(dense, /SwiGLU/);
-    assert.match(moe, />MoE</);
-    assert.match(moe, /MoE layer/);
+  const words = (svg) => [...svg.matchAll(/<text[^>]*>(.*?)<\/text>/g)].map((m) => m[1].replace(/<[^>]+>/g, "")).join(" | ");
+  it("titles the feed-forward panel and its box by the selected layer", () => {
+    const dense = words(renderSvg(arch, { layer: 0, part: "ffn" }));
+    const moe = words(renderSvg(arch, { layer: 1, part: "ffn" }));
+    assert.match(dense, /Feed-forward · SwiGLU/);
+    assert.doesNotMatch(dense, /Mixture of experts/);
+    assert.match(moe, /FEED-FORWARD \| Mixture of experts/);
+    assert.match(moe, /each token gets 1 expert/);
   });
-  it("marks every block clickable and outlines only the selected one", () => {
+  it("marks every block clickable and rings only the selected one", () => {
     const svg = renderSvg(arch, { layer: 1, part: "attn" });
     for (const id of ["embed", "norm1", "attn", "norm2", "ffn", "final_norm", "head"]) assert.match(svg, new RegExp(`data-part="${id}"`));
-    assert.equal((svg.match(/stroke="#e11d48" stroke-width="2.5"/g) ?? []).length, 1);
+    assert.equal((svg.match(/stroke="#a24a08" stroke-width="2.5"/g) ?? []).length, 1);
     assert.equal((renderSvg(arch, { part: null }).match(/stroke-width="2.5"/g) ?? []).length, 0);
   });
   it("MLA shows the KV latent and separate q/k and v head dims instead of hidden / heads", () => {
     const cfg = { ...BASE, kv_lora_rank: 512, qk_nope_head_dim: 128, qk_rope_head_dim: 64, v_head_dim: 128 };
-    const svg = renderSvg(buildArch(source(cfg))).replace(/<tspan[^>]*>|<\/tspan>/g, "");
-    assert.match(svg, /48 heads, KV latent 512/);
-    assert.match(svg, /q\/k head dim 192, v 128/);
+    const text = words(renderSvg(buildArch(source(cfg))));
+    assert.match(text, /48 heads · latent 512/);
+    assert.match(text, /48 heads · q\/k 128 \+ 64 RoPE · v 128 · latent 512/);
   });
   it("escapes the title and declares the SVG namespace", () => {
     const svg = renderSvg(arch, { title: "A <b> & \"c\"" });
     assert.ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg"'));
     assert.ok(svg.includes("A &lt;b&gt; &amp; &quot;c&quot;"));
   });
-  it("highlights the pattern row of the selected layer", () => {
+  it("draws the run that holds the selected layer in full, says how many times the pattern repeats, and offers the other run as a block", () => {
     const cfg = { ...MOE_CFG, layer_types: ["full_attention", "sliding_attention", "sliding_attention", "sliding_attention", "full_attention", "sliding_attention", "sliding_attention", "sliding_attention"], num_hidden_layers: 8 };
     const svg = renderSvg(buildArch(source(cfg)), { layer: 5 });
-    assert.match(svg, /Repeat ×2/);
-    assert.match(svg, /3:1 ratio/);
+    const text = words(svg);
+    assert.match(text, /× 2 {2}· 8 layers/);
+    assert.match(text, /drawn: layer 5/);
+    assert.match(text, /3× {2}layers 1–3/);
+    assert.match(svg, /data-layer="0"/);
+    assert.doesNotMatch(svg, /data-layer="5"/);
   });
 });
 

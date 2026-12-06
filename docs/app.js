@@ -3,7 +3,7 @@ import { HfError, fetchConfigOnly, fetchModel, fetchTrending, parseRepoInput } f
 import { PARTS, buildArch } from "./arch.js";
 import { renderSvg, thumbnailSvg } from "./diagram.js";
 import { changes, designOf, designsOf, layerList } from "./designs.js";
-import { kindLegend } from "./effects.js";
+import { kindLegend } from "./names.js";
 import { renderStepSvg } from "./stage.js";
 import { h, panelNodes } from "./panel.js";
 import { DEFAULT_POSITION, modelTotals, stepsFor } from "./steps.js";
@@ -117,7 +117,7 @@ const exportSvg = () => renderSvg(session.arch, { layer: state.layer, title: eff
 /** What the page shows: the static diagram in the page's theme, or the step-through picture while stepping. */
 function pageSvg() {
   const view = { layer: state.layer, title: effectiveTitle(), theme: DIAGRAM_THEME[pageTheme] };
-  if (!journey?.steps) return renderSvg(session.arch, { ...view, part: state.part, strip: true });
+  if (!journey?.steps) return renderSvg(session.arch, { ...view, part: state.part });
   return renderStepSvg(session.arch, { ...view, steps: journey.steps, idx: journey.idx, pos: state.pos, compact: narrow.matches });
 }
 
@@ -489,16 +489,21 @@ function wireEvents() {
     e.preventDefault();
     load(el.input.value, { layer: 0, part: null, title: "" });
   });
+  // A part of the drawn block selects that part; a short block of another run draws that run's first layer.
   el.diagram.addEventListener("click", (e) => {
     const part = e.target.closest("[data-part]")?.dataset.part;
-    if (part) selectPart(part);
+    if (part) return selectPart(part);
+    const layer = e.target.closest("[data-layer]")?.dataset.layer;
+    if (layer !== undefined) setState({ layer: Number(layer), step: FIRST_LAYER_STEP });
   });
   el.diagram.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
     const part = e.target.closest?.("[data-part]")?.dataset.part;
-    if (part && (e.key === "Enter" || e.key === " ")) {
-      e.preventDefault();
-      selectPart(part, { refocus: part });
-    }
+    const layer = e.target.closest?.("[data-layer]")?.dataset.layer;
+    if (part) selectPart(part, { refocus: part });
+    else if (layer !== undefined) setState({ layer: Number(layer), step: FIRST_LAYER_STEP }, { refocus: "attn" });
+    else return;
+    e.preventDefault();
   });
   for (const group of [el.strip, el.ruler]) {
     group.addEventListener("click", (e) => {

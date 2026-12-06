@@ -35,12 +35,12 @@
   --pressed: rgba(255, 255, 255, 0.12); --track: rgba(255, 255, 255, 0.1); --card-deep: rgba(10, 12, 20, 0.6); --card-faint: rgba(255, 255, 255, 0.025);
   --primary-shadow: rgba(124, 140, 255, 0.8); --err-border: rgba(255, 92, 92, 0.3); --note-border: rgba(255, 197, 61, 0.25); --hot-border: rgba(255, 197, 61, 0.5);
   --step-wash: rgba(255, 197, 61, 0.07); --shadow-pop: rgba(0, 0, 0, 0.8); --paper-shadow: rgba(124, 140, 255, 0.45); --paper-edge: rgba(255, 255, 255, 0.05);
-  --chip-fg: #dfe3f5; --on-k: #fff; --fg-strong: #fff; --explain: #cfd3e6; --hollow: #8a90aa; --field-border: #5d6482; --sib-opacity: 0.6; --hover-filter: brightness(1.3);
-  --kind-full_attention: #2f6fb0; --kind-sliding_attention: #d9822b; --kind-linear_attention: #3f9a6c; --kind-chunked_attention: #8a5cb8; --kind-other: #6b7280;
+  --chip-fg: #dfe3f5; --on-k: #0b0d15; --fg-strong: #fff; --explain: #cfd3e6; --hollow: #8a90aa; --field-border: #5d6482; --sib-opacity: 0.6; --hover-filter: brightness(1.3);
+  --kind-full_attention: #6fa8e8; --kind-sliding_attention: #b4b030; --kind-linear_attention: #5cc08f; --kind-chunked_attention: #b58ae0; --kind-other: #9aa1b2;
   --ui: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 }
-/* The light page: every token above that differs. The diagram's own skin is THEMES.day in diagram.js. */
+/* The light page: every token above that differs. The diagram's own skin is THEMES.day in svg.js; its --kind-* colours must equal THEMES.kind (a test checks). */
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #f6f7fb; --fg: #161a2b; --muted: #535a72; --faint: #646a82;
@@ -56,7 +56,7 @@
   --primary-shadow: rgba(79, 91, 213, 0.5); --err-border: rgba(180, 35, 24, 0.3); --note-border: rgba(162, 74, 8, 0.3); --hot-border: rgba(162, 74, 8, 0.5); --field-border: #858ca3; --sib-opacity: 0.8;
   --step-wash: rgba(217, 119, 6, 0.07); --shadow-pop: rgba(15, 20, 40, 0.28); --paper-shadow: rgba(15, 20, 40, 0.18); --paper-edge: rgba(255, 255, 255, 0.6);
   --chip-fg: #161a2b; --on-k: #fff; --fg-strong: #000; --explain: #2c324a; --hollow: #646a82; --hover-filter: brightness(0.92);
-  --kind-full_attention: #2f6fb0; --kind-sliding_attention: #b45f0c; --kind-linear_attention: #2a7f55; --kind-chunked_attention: #7a4aa8; --kind-other: #5b6270;
+  --kind-full_attention: #2f6fb0; --kind-sliding_attention: #7a7a10; --kind-linear_attention: #2a7f55; --kind-chunked_attention: #7a4aa8; --kind-other: #5b6270;
 }
 * { box-sizing: border-box; }
 html { background: var(--bg); }

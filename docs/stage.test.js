@@ -53,7 +53,7 @@ describe("export", () => {
     draw(4);
     const after = renderSvg(arch, { layer: 0 });
     assert.equal(after, before);
-    assert.doesNotMatch(after, /s-active|s-done|class="trail"|step-view|Space Grotesk/);
+    assert.doesNotMatch(after, /s-active|s-done|class="trail"|step-view/);
     assert.ok(after.includes('fill="#fff"'));
   });
 });
