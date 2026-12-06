@@ -182,7 +182,6 @@ function glyphRow(T, groups, { maxPx, color, scale = scaleOf(groups.flatMap((g) 
 // ---------- the frame ----------
 
 const SUB = 12;
-const wrapSub = (s, width) => wrapJoints(s, SUB, width);
 
 /** A panel: its title, a one-sentence lead, a sub-label of the real numbers, rows, and a note at the bottom right. */
 function frame(T, id, { color, kicker, title, lead, right, sub, rows, note }) {
@@ -191,7 +190,7 @@ function frame(T, id, { color, kicker, title, lead, right, sub, rows, note }) {
   // The params figure shares the title's line when both fit, and otherwise takes a line of its own.
   const rightOwnLine = right && kickerW + titleWidth + richW(right, FONT.sentence) + 24 > INNER;
   const leadLines = wrapRich(lead, FONT.sentence, INNER);
-  const subLines = sub ? wrapSub(sub, INNER) : [];
+  const subLines = sub ? wrapJoints(sub, SUB, INNER) : [];
   const leadTop = rightOwnLine ? 50 : 32;
   const subTop = leadTop + leadLines.length * LINE + 4;
   const head = subTop + subLines.length * 17 + 8;
