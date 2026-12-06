@@ -13,7 +13,7 @@ import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from html import escape
-from math import gcd
+from math import gcd, prod
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -22,6 +22,9 @@ from huggingface_hub.errors import GatedRepoError
 from inspect_arch import (
     EXPERT_COUNT_KEYS,
     EXPERT_TOPK_KEYS,
+    QUANT_META,
+    Quant,
+    Tensors,
     first_int,
     human,
     load_json,
@@ -59,6 +62,9 @@ ATTN_LONG = {
     "MQA": "Multi-query\nattention",
     "MLA": "Multi-head latent\nattention",
 }
+# Tensor của FFN trong layer 0, như PARTS.ffn bên docs/arch.js; hyper-connection không tính.
+FFN_TENSOR = re.compile(r"(^|\.)layers\.0\..*(mlp|moe|ffn|feed_forward|expert|router|gate_proj|up_proj|down_proj)")
+HYPER = re.compile(r"hyper_connection|(^|\.)hc_|mhc")
 ATTN_TYPE = {
     "sliding_attention": "Sliding window",
     "linear_attention": "Linear attention",
@@ -97,6 +103,7 @@ class Arch:
     moe: Moe | None
     dense_first: int
     loops: int
+    gated: bool  # FFN có gate (SwiGLU-style); False = MLP thường, một linear lên một linear xuống
 
 
 # ---------- config -> Arch ----------
@@ -198,7 +205,19 @@ def pos_of(cfg: dict) -> str:
     return "Partial RoPE" if partial else "RoPE"
 
 
-def build_arch(cfg: dict, title: str, total: str | None = None, active: str | None = None) -> Arch:
+def gated_ffn(tensors: Tensors, quant: Quant | None = None) -> bool:
+    """Như gatedFfn bên docs/arch.js: hai ma trận FFN cùng cỡ ở layer 0 là MLP thường. Không có tensor thì coi là có gate."""
+    mats = [
+        prod(shape) for name, (_, shape) in tensors.items()
+        if FFN_TENSOR.search(name) and not HYPER.search(name) and len(shape) >= 2
+        and not name.endswith("bias") and not (quant and QUANT_META.search(name))
+    ]
+    return not (len(mats) == 2 and mats[0] == mats[1])
+
+
+def build_arch(
+    cfg: dict, title: str, total: str | None = None, active: str | None = None, gated: bool = True,
+) -> Arch:
     heads = cfg["num_attention_heads"]
     kv = cfg.get("num_key_value_heads") or heads
     head_dim, v_head_dim = head_dims_of(cfg, heads)
@@ -210,7 +229,7 @@ def build_arch(cfg: dict, title: str, total: str | None = None, active: str | No
         context=cfg.get("max_position_embeddings"), ffn_dim=cfg.get("intermediate_size"),
         act=str(cfg.get("hidden_act", "silu")), attn=attn_kind(cfg, heads, kv), pos=pos_of(cfg),
         layer_types=layer_types_of(cfg), sliding_window=sliding_window_of(cfg), moe=moe_of(cfg),
-        dense_first=dense_first_of(cfg), loops=cfg.get("num_loops") or 1,
+        dense_first=dense_first_of(cfg), loops=cfg.get("num_loops") or 1, gated=gated,
     )
 
 
@@ -379,25 +398,37 @@ def callouts(a: Arch, dark: str) -> str:
     return "".join(parts)
 
 
-def swiglu_panel(a: Arch, dark: str) -> str:
+def ffn_panel(a: Arch, dark: str) -> str:
+    """FFN dense: SwiGLU/gated (hai linear song song nhân nhau, rồi linear xuống) hoặc MLP thường (linear lên, activation, linear xuống)."""
     x, t = PANEL_X, 110
     act_name = "SiLU" if a.act == "silu" else a.act
-    module = "SwiGLU" if a.act == "silu" else f"gated {a.act}"
-    # ponytail: giả định FFN có gate (SwiGLU-like); model GELU không gate thì sửa tay.
+    module = a.act if not a.gated else "SwiGLU" if a.act == "silu" else f"gated {a.act}"
+    if a.gated:
+        circuit = [
+            box(x + 150, t + 40, 110, 22, "Linear layer"),
+            node(x + 150, t + 85, times=True),
+            box(x + 90, t + 130, 110, 22, f"{act_name} activation"),
+            box(x + 210, t + 130, 100, 22, "Linear layer"),
+            box(x + 90, t + 180, 100, 22, "Linear layer"),
+            path(f"M{x + 150},{t + 225} V{t + 205} M{x + 90},{t + 205} H{x + 210}", arrow=False),
+            up(x + 90, t + 205, t + 191), up(x + 210, t + 205, t + 141), up(x + 90, t + 169, t + 141),
+            path(f"M{x + 90},{t + 119} V{t + 85} H{x + 142}"),
+            path(f"M{x + 210},{t + 119} V{t + 85} H{x + 158}"),
+            up(x + 150, t + 77, t + 51), up(x + 150, t + 29, t + 8),
+        ]
+    else:
+        circuit = [
+            box(x + 150, t + 40, 110, 22, "Linear layer"),
+            box(x + 150, t + 110, 130, 22, f"{act_name} activation"),
+            box(x + 150, t + 180, 110, 22, "Linear layer"),
+            up(x + 150, t + 225, t + 191), up(x + 150, t + 169, t + 121),
+            up(x + 150, t + 99, t + 51), up(x + 150, t + 29, t + 8),
+        ]
     return "".join([
         txt(x, t - 10, f"FeedForward ({module}) module", 12, "start", weight="bold"),
         f'<rect x="{x}" y="{t}" width="300" height="230" rx="10" fill="#efefef" '
         'stroke="#333" stroke-dasharray="3,3"/>',
-        box(x + 150, t + 40, 110, 22, "Linear layer"),
-        node(x + 150, t + 85, times=True),
-        box(x + 90, t + 130, 110, 22, f"{act_name} activation"),
-        box(x + 210, t + 130, 100, 22, "Linear layer"),
-        box(x + 90, t + 180, 100, 22, "Linear layer"),
-        path(f"M{x + 150},{t + 225} V{t + 205} M{x + 90},{t + 205} H{x + 210}", arrow=False),
-        up(x + 90, t + 205, t + 191), up(x + 210, t + 205, t + 141), up(x + 90, t + 169, t + 141),
-        path(f"M{x + 90},{t + 119} V{t + 85} H{x + 142}"),
-        path(f"M{x + 210},{t + 119} V{t + 85} H{x + 158}"),
-        up(x + 150, t + 77, t + 51), up(x + 150, t + 29, t + 8),
+        *circuit,
         rich(x, t + 260, f"Intermediate projection size of [{a.ffn_dim:,}]", dark) if a.ffn_dim else "",
         dotted(CX + 60, Y["ffn"], x, t + 115),
     ])
@@ -466,7 +497,7 @@ def render(a: Arch) -> str:
         txt(40, 78, subtitle, 13, "start", "#666"),
         model_column(a, dark),
         callouts(a, dark),
-        moe_panel(a, dark) if a.moe else swiglu_panel(a, dark),
+        moe_panel(a, dark) if a.moe else ffn_panel(a, dark),
         pattern_panel(a, dark),
     ])
     return (
@@ -489,8 +520,10 @@ def load_arch(src: str, title: str | None) -> Arch:
     repo, _ = resolve_repo(src)
     cfg = load_json(repo, "config.json")
     text_cfg = cfg.get("text_config") or cfg
-    parts, active = param_breakdown(tensor_shapes(repo), text_cfg, quant_of(cfg))
-    return build_arch(text_cfg, title or src.split("/")[-1], human(sum(parts.values())), human(active))
+    tensors, quant = tensor_shapes(repo), quant_of(cfg)
+    parts, active = param_breakdown(tensors, text_cfg, quant)
+    total = human(sum(parts.values()))
+    return build_arch(text_cfg, title or src.split("/")[-1], total, human(active), gated_ffn(tensors, quant))
 
 
 def self_check() -> None:
@@ -511,8 +544,32 @@ def self_check() -> None:
     solar = layer_types_of({"num_hidden_layers": 8, "gqa_layers": [0, 4]})
     assert solar.count("linear_attention") == 6 and period(solar) == 4
     assert attn_kind({"kv_lora_rank": 512}, 80, 16) == "MLA" and short(262144) == "262k"
+    ffn_check()
     fixture_check()
     print("self-check ok. Usage: python arch_svg.py <repo_id | config.json> [-o out.svg]")
+
+
+def ffn_check() -> None:
+    """Gate đọc từ shape tensor: fc1/fc2 cùng cỡ (Phi-2) là MLP thường, gate/up/down hay gate_up gộp là có gate."""
+    def mats(*names_shapes):
+        return {f"model.layers.0.mlp.{n}.weight": ("BF16", s) for n, s in names_shapes}
+    plain = {**mats(("fc1", [256, 64]), ("fc2", [64, 256])), "model.layers.0.mlp.fc1.bias": ("BF16", [256])}
+    assert not gated_ffn(plain)
+    assert gated_ffn(mats(("gate_proj", [256, 64]), ("up_proj", [256, 64]), ("down_proj", [64, 256])))
+    assert gated_ffn(mats(("gate_up_proj", [512, 64]), ("down_proj", [64, 256])))
+    assert gated_ffn({})
+    cfg = {
+        "vocab_size": 51200, "hidden_size": 64, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "intermediate_size": 256, "hidden_act": "gelu_new",
+    }
+    svg = render(build_arch(cfg, "Plain", gated=False))
+    ElementTree.fromstring(svg)
+    assert "FeedForward (gelu_new) module" in svg and "gelu_new activation" in svg, "MLP thường"
+    # Hai node ⊕ của cột model; nút ⊗ và linear thứ ba chỉ có khi có gate.
+    assert svg.count(">Linear layer<") == 2 and svg.count("<circle") == 2, "MLP thường không có ⊗ và linear thứ ba"
+    gated = render(build_arch(cfg, "Gated"))
+    assert "FeedForward (gated gelu_new) module" in gated
+    assert gated.count(">Linear layer<") == 3 and gated.count("<circle") == 3
 
 
 def fixture_check() -> None:

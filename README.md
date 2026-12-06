@@ -59,6 +59,8 @@ python3 inspect_arch.py poolside/Laguna-S-2.1     # config, grouped tensors, par
 python3 arch_svg.py poolside/Laguna-S-2.1 --title "Laguna S 2.1 (118B-A8B)"   # static SVG diagram, in the page's earlier style
 ```
 
+`arch_svg.py` reads whether the feed-forward block is gated from the weight shapes, and assumes it is gated when given a local `config.json`. It draws every layer as sequential with RMSNorm labels, so a parallel block (Phi-2, Pythia) and LayerNorm models are drawn the way the page drew them before.
+
 ## Limits
 
 - Step-through reads weight bytes from each tensor's stored dtype, so an FP8 or 4-bit checkpoint reads fewer bytes than bf16. Packed 4- and 8-bit formats (AWQ, GPTQ, compressed-tensors, bitsandbytes, MXFP4) count unpacked parameters, and their scales and zero points count as bytes read but not as parameters. The KV cache is assumed bf16. Step-through models one token at batch size 1 and leaves out sparse-attention indexer keys and activation traffic.
