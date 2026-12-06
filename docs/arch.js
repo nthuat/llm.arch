@@ -116,6 +116,14 @@ export const PARTS = {
     match: /(^|\.)(visual|vision_tower|vision_model)\./, configKeys: /vision|image|patch|visual|video/,
     explain: () => "A vision encoder turns images into embeddings that are fed to the language model as extra tokens. It does not run for text-only input.",
   },
+  // The n-gram embedding's matrices, gate norms and conv, in the layer that holds it. Placed before `attn` so ple.conv1d does not fall into attention.
+  // Its tables are global and stay in the embedding bucket, where the `embed` part matches them first.
+  ngram: {
+    label: () => "N-gram embedding", scope: "layer", bucket: "core",
+    match: /(^|\.)ple\./, configKeys: /ple|ngram/,
+    explain: (arch) => arch.mechanisms.find((m) => m.id === "ngram_embedding")?.explain
+      ?? "An n-gram embedding module: hashed lookup tables keyed on short token sequences, added to the residual stream.",
+  },
   norm1: {
     label: (arch) => (arch.block.stations.includes("norm2") ? `${normKind(arch)} 1` : normKind(arch)), scope: "layer", bucket: "core",
     match: /(input_layernorm|attn_norm|attention_norm|\bln_1|\.norm1|pre_attention_layernorm)/,
@@ -177,13 +185,15 @@ export const PARTS = {
 
 export const PART_IDS = Object.keys(PARTS);
 
+const STORED_ONLY = ["mtp", "vision", "ngram", "other"];
+
 /**
  * The parts the figure draws for this model, in PARTS order: the stations of its layer block, the global parts, and the MTP head,
- * vision tower and unmatched tensors only when it has them.
+ * vision tower, n-gram embedding and unmatched tensors only when it has them.
  */
 export function drawnParts(arch) {
-  const stored = (id) => arch.globals[id].length > 0 || arch.layers.some((l) => l.tensors[id]?.length);
-  return PART_IDS.filter((id) => (PARTS[id].scope === "layer" ? arch.block.stations.includes(id) : ["mtp", "vision", "other"].includes(id) ? stored(id) : true));
+  const stored = (id) => arch.globals[id]?.length > 0 || arch.layers.some((l) => l.tensors[id]?.length);
+  return PART_IDS.filter((id) => (STORED_ONLY.includes(id) ? stored(id) : PARTS[id].scope === "layer" ? arch.block.stations.includes(id) : true));
 }
 const idsOf = (scope) => PART_IDS.filter((id) => PARTS[id].scope === scope);
 export const LAYER_PARTS = [...idsOf("layer"), "other"]; // unmatched tensors inside a layer land in "other"

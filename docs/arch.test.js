@@ -139,6 +139,30 @@ describe("part classification", () => {
   });
 });
 
+describe("the n-gram embedding module (Qwen4)", () => {
+  const qwen4 = archOf("Qwen__Qwen4-35B-A3B");
+  const patterns = (groups) => groups.map((g) => g.pattern);
+  it("keeps the module's matrices, norms and conv out of attention and the unmatched tensors", () => {
+    assert.deepEqual(patterns(qwen4.layers[1].tensors.ngram), ["ple.conv1d.weight", "ple.key_proj.weight", "ple.norm_conv.weight", "ple.norm_key.weight", "ple.norm_query.weight", "ple.value_proj.weight"]);
+    assert.ok(!patterns(qwen4.layers[1].tensors.attn).some((p) => p.startsWith("ple.")));
+    assert.ok(!patterns(qwen4.layers[1].tensors.other).some((p) => p.startsWith("ple.")));
+    assert.deepEqual(qwen4.layers.filter((l) => l.tensors.ngram.length).map((l) => l.index), [1]);
+  });
+  it("leaves the tables in the embedding bucket and the buckets as they were", () => {
+    assert.ok(qwen4.globals.embed.some((g) => /ngram_embedding\.shard_N\.weight$/.test(g.pattern)));
+    assert.deepEqual(qwen4.params.byPart, { core: 34020488320, embedding: 21497577507, mtp: 858624768, vision: 446571248 });
+  });
+  it("lists the part among the drawn ones only for a model that has it", () => {
+    assert.ok(drawnParts(qwen4).includes("ngram"));
+    assert.ok(!drawnParts(archOf("Qwen__Qwen3-0.6B")).includes("ngram"));
+  });
+  it("names the part and takes its config keys", () => {
+    assert.equal(PARTS.ngram.label(qwen4), "N-gram embedding");
+    assert.match(PARTS.ngram.explain(qwen4), /hashed into 8 independent table lookups/);
+    assert.ok(PARTS.ngram.configKeys.test("ple_layer_ids") && PARTS.ngram.configKeys.test("heads_per_ngram"));
+  });
+});
+
 describe("param breakdown", () => {
   const shapes = {
     "model.embed_tokens.weight": [10, 4],
